@@ -12,6 +12,8 @@ from tools._client import (
     ModelPopClient,
     ModelPopError,
     build_video_payload,
+    extract_english_description,
+    format_billing_expr_usd,
     parse_url_list,
     resolve_seedream_size,
     validate_public_https_url,
@@ -289,6 +291,48 @@ class TestSecurityAndRetries(unittest.TestCase):
                 reference_image_urls=["https://8.8.8.8/ref.png"],
                 resolve_dns=False,
             )
+
+    def test_pricing_formatter_and_english_description(self) -> None:
+        self.assertEqual(
+            extract_english_description('{"en": "Meta Muse Video 2.0", "zh-CN": "元宇宙"}'),
+            "Meta Muse Video 2.0",
+        )
+        self.assertEqual(
+            format_billing_expr_usd('tier("720P", u("seconds") * 0.032)'),
+            "720P: $0.032/s",
+        )
+        self.assertEqual(
+            format_billing_expr_usd('tier("base", p * 2.48 + c * 12.4 + cr * 0.062 + cc * 3.1 + cc1h * 4.96)'),
+            "Input $2.48/1M, Output $12.40/1M, Cache Read $0.062/1M, Cache Write 5m $3.10/1M, Cache Write 1h $4.96/1M",
+        )
+        self.assertEqual(
+            format_billing_expr_usd('tier("base", p * 1.8 + c * 9 + cr * 0.09)'),
+            "Input $1.80/1M, Output $9.00/1M, Cache Read $0.09/1M",
+        )
+        self.assertIn("$0.017/img (<=1.5K)", format_billing_expr_usd(
+            'tier("base", u("images_above_1_5k") * 0.029 + u("images_up_to_1_5k") * 0.017 + u("input_images") * 0.0068)'
+        ))
+
+    @patch("tools._client.requests.post")
+    def test_uploaded_file_blobs_and_b64_json_output(self, mock_post: MagicMock) -> None:
+        import base64
+
+        png_bytes = b"\x89PNG\r\n\x1a\nFAKEPNG"
+        b64_png = base64.b64encode(png_bytes).decode("ascii")
+        mock_post.return_value = _mock_response(200, {"data": [{"b64_json": b64_png}]})
+
+        client = ModelPopClient("sk-test-upload")
+        res = client.generate_image(
+            model_id="gpt-image-2.6-flare",
+            prompt="Make it sunset",
+            resolution="2K",
+            reference_image_files=[("chat-upload.png", png_bytes, "image/png")],
+        )
+        self.assertEqual(res.state, "completed")
+        self.assertEqual(res.urls, [])
+        self.assertEqual(len(res.inline_images), 1)
+        self.assertEqual(res.inline_images[0], (png_bytes, "image/png"))
+        self.assertTrue(mock_post.call_args.args[0].endswith("/v1/images/edits"))
 
     def test_parse_url_list_and_no_forbidden_terms(self) -> None:
         self.assertEqual(
