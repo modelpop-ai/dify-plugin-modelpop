@@ -1,0 +1,306 @@
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import requests
+
+from tools._client import (
+    ModelPopClient,
+    ModelPopError,
+    build_video_payload,
+    parse_url_list,
+    resolve_seedream_size,
+    validate_public_https_url,
+    validate_task_id,
+)
+
+
+def _mock_response(
+    status_code: int = 200,
+    json_data: Any = None,
+    content: bytes = b"",
+    headers: dict[str, str] | None = None,
+) -> MagicMock:
+    resp = MagicMock(spec=requests.Response)
+    resp.status_code = status_code
+    resp.headers = headers or {"Content-Type": "application/json"}
+    if json_data is not None:
+        raw = json.dumps(json_data).encode("utf-8")
+        resp.content = raw
+        resp.text = raw.decode("utf-8")
+        resp.json.return_value = json_data
+    else:
+        resp.content = content
+        resp.text = content.decode("utf-8", errors="ignore")
+        resp.json.side_effect = ValueError("not json")
+        resp.iter_content.return_value = [content] if content else []
+    return resp
+
+
+class TestWireContracts(unittest.TestCase):
+    def test_muse_video_2_payload_and_guards(self) -> None:
+        body = build_video_payload(
+            model_id="muse-video-2",
+            prompt="Neon rain street",
+            duration=6,
+            resolution="720P",
+            aspect_ratio="16:9",
+            generate_audio=True,
+            first_frame_url="https://cdn.example.com/a.png",
+            last_frame_url="https://cdn.example.com/b.png",
+            reference_image_urls=["https://cdn.example.com/ref1.png"],
+            reference_video_urls=["https://cdn.example.com/v1.mp4"],
+            reference_audio_urls=["https://cdn.example.com/a1.mp3"],
+        )
+        self.assertEqual(body["model"], "muse-video-2")
+        self.assertEqual(body["duration"], 6)
+        self.assertEqual(body["seconds"], "6")
+        self.assertEqual(body["resolution"], "720P")
+        self.assertEqual(body["first_frame"], "https://cdn.example.com/a.png")
+        self.assertEqual(body["last_frame"], "https://cdn.example.com/b.png")
+        self.assertEqual(body["images"], ["https://cdn.example.com/ref1.png"])
+        self.assertEqual(body["videos"], ["https://cdn.example.com/v1.mp4"])
+        self.assertEqual(body["audios"], ["https://cdn.example.com/a1.mp3"])
+        self.assertTrue(body["generate_audio"])
+
+        with self.assertRaises(ModelPopError):
+            build_video_payload(model_id="muse-video-2", prompt="test", resolution="1080P")
+        with self.assertRaises(ModelPopError):
+            build_video_payload(model_id="muse-video-2", prompt="test", duration=3)
+        with self.assertRaises(ModelPopError):
+            build_video_payload(
+                model_id="muse-video-2",
+                prompt="test",
+                last_frame_url="https://cdn.example.com/b.png",
+            )
+
+    def test_seedance_26_and_flash_contracts(self) -> None:
+        body = build_video_payload(
+            model_id="seedance-2.6",
+            prompt="Orbital sunrise @Video1",
+            duration=10,
+            resolution="4K",
+            aspect_ratio="16:9",
+            reference_video_urls=["https://cdn.example.com/v1.mp4"],
+        )
+        self.assertEqual(body["resolution"], "4k")
+        self.assertEqual(body["videos"], ["https://cdn.example.com/v1.mp4"])
+
+        with self.assertRaises(ModelPopError):
+            build_video_payload(model_id="seedance-2.6-flash", prompt="x", resolution="4K")
+        with self.assertRaises(ModelPopError):
+            build_video_payload(model_id="seedance-2.6", prompt="x", generate_audio=False)
+        with self.assertRaises(ModelPopError):
+            build_video_payload(
+                model_id="seedance-2.6",
+                prompt="x",
+                first_frame_url="https://cdn.example.com/a.png",
+                last_frame_url="https://cdn.example.com/b.png",
+                reference_video_urls=["https://cdn.example.com/v1.mp4"],
+            )
+
+    def test_kling_45_contract(self) -> None:
+        body = build_video_payload(
+            model_id="kling-4.5-preview",
+            prompt="Long crane shot",
+            duration=45,
+            resolution="1080p",
+            first_frame_url="https://cdn.example.com/start.png",
+            last_frame_url="https://cdn.example.com/end.png",
+        )
+        self.assertEqual(body["resolution"], "1080P")
+        self.assertEqual(body["start_image_url"], "https://cdn.example.com/start.png")
+        self.assertEqual(body["end_image_url"], "https://cdn.example.com/end.png")
+        with self.assertRaises(ModelPopError):
+            build_video_payload(model_id="kling-4.5-preview", prompt="x", resolution="720P")
+        with self.assertRaises(ModelPopError):
+            build_video_payload(
+                model_id="kling-4.5-preview",
+                prompt="x",
+                reference_video_urls=["https://cdn.example.com/v1.mp4"],
+            )
+
+    def test_happywan_minimax_wan3_grok_contracts(self) -> None:
+        hw = build_video_payload(
+            model_id="happywan",
+            prompt="Anime wind",
+            duration=-1,
+            resolution="720p",
+            aspect_ratio="9:16",
+            generate_audio=False,
+            first_frame_url="https://cdn.example.com/f.png",
+        )
+        self.assertEqual(hw["duration"], -1)
+        self.assertEqual(hw["resolution"], "720P")
+        self.assertEqual(hw["ratio"], "9:16")
+        self.assertFalse(hw["audio"])
+
+        with self.assertRaises(ModelPopError):
+            build_video_payload(
+                model_id="MiniMax-H3",
+                prompt="test",
+                reference_video_urls=["https://cdn.example.com/v.mp4"],
+            )
+        mm_max = build_video_payload(
+            model_id="MiniMax-H3-Max",
+            prompt="test",
+            reference_video_urls=["https://cdn.example.com/v.mp4"],
+        )
+        self.assertEqual(mm_max["metadata"]["content"][0]["type"], "video_url")
+
+        w3 = build_video_payload(
+            model_id="wan3.0-video",
+            prompt="test",
+            reference_video_urls=["https://cdn.example.com/v.mp4"],
+        )
+        self.assertEqual(w3["video_urls"], ["https://cdn.example.com/v.mp4"])
+        self.assertEqual(w3["metadata"]["input"]["media"][0]["type"], "reference_video")
+
+        with self.assertRaises(ModelPopError):
+            build_video_payload(
+                model_id="grok-imagine-video-1.5",
+                prompt="test",
+                reference_audio_urls=["https://cdn.example.com/a.mp3"],
+            )
+
+    def test_seedream_size_resolution(self) -> None:
+        self.assertEqual(resolve_seedream_size("", "2K", "16:9"), "2560x1440")
+        self.assertEqual(resolve_seedream_size("", "4K", "1:1"), "2048x2048")
+        self.assertEqual(resolve_seedream_size("1024x1024", "2K", "16:9"), "1024x1024")
+
+
+class TestSecurityAndRetries(unittest.TestCase):
+    def test_ssrf_and_task_id_guards(self) -> None:
+        for bad in [
+            "http://example.com/a.png",
+            "https://127.0.0.1/a.png",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.1/secret.png",
+            "https://100.64.0.1/cgnat.png",
+            "https://localhost/a.png",
+            "https://user:pass@cdn.example.com/a.png",
+            "data:image/png;base64,AAAA",
+        ]:
+            with self.assertRaises(ModelPopError):
+                validate_public_https_url(bad, resolve_dns=False)
+
+        self.assertEqual(
+            validate_public_https_url("https://8.8.8.8/img.png", resolve_dns=False),
+            "https://8.8.8.8/img.png",
+        )
+        for bad_id in ["", "../etc/passwd", "abc/def", "task with spaces"]:
+            with self.assertRaises(ModelPopError):
+                validate_task_id(bad_id)
+        self.assertEqual(validate_task_id("vid_123-abc:45"), "vid_123-abc:45")
+
+    @patch("tools._client.time.sleep", return_value=None)
+    @patch("tools._client.requests.request")
+    def test_fail_fast_4xx_and_retry_5xx_with_idempotency(self, mock_req: MagicMock, _sleep: MagicMock) -> None:
+        client = ModelPopClient("sk-test-123")
+
+        # 401 must fail immediately on attempt 1 (NO retry!)
+        mock_req.return_value = _mock_response(401, {"error": {"message": "Invalid token"}})
+        with self.assertRaises(ModelPopError) as ctx:
+            client.submit_video(model_id="muse-video-2", prompt="test", wait_seconds=0)
+        self.assertEqual(mock_req.call_count, 1)
+        self.assertIn("401", str(ctx.exception))
+        self.assertNotIn("sk-test-123", str(ctx.exception))
+
+        # 503 then 200 must retry with the EXACT SAME Idempotency-Key
+        mock_req.reset_mock()
+        mock_req.side_effect = [
+            _mock_response(503, {"error": {"message": "busy"}}),
+            _mock_response(200, {"id": "task_ok_1", "status": "queued"}),
+        ]
+        res = client.submit_video(model_id="muse-video-2", prompt="test", wait_seconds=0)
+        self.assertEqual(mock_req.call_count, 2)
+        self.assertEqual(res.state, "running")
+        self.assertEqual(res.task_id, "task_ok_1")
+        h1 = mock_req.call_args_list[0].kwargs["headers"]["Idempotency-Key"]
+        h2 = mock_req.call_args_list[1].kwargs["headers"]["Idempotency-Key"]
+        self.assertTrue(h1.startswith("dify-vid-"))
+        self.assertEqual(h1, h2)
+
+    @patch("tools._client.requests.post")
+    @patch("tools._client.requests.get")
+    def test_no_auth_header_leaked_to_third_party_media_host(
+        self, mock_get: MagicMock, mock_post: MagicMock
+    ) -> None:
+        client = ModelPopClient("sk-secret-key-xyz")
+        mock_get.return_value = _mock_response(200, content=b"\x89PNG\r\n\x1a\n1234", headers={"Content-Type": "image/png"})
+        mock_post.return_value = _mock_response(200, {"data": [{"url": "https://modelpop.dev/v1/media/out.png"}]})
+
+        res = client.generate_image(
+            model_id="nano-banana-3",
+            prompt="Edit lighting",
+            resolution="4K",
+            reference_image_urls=["https://8.8.8.8/input.png"],
+            resolve_dns=False,
+        )
+        self.assertEqual(res.state, "completed")
+        self.assertEqual(res.urls, ["https://modelpop.dev/v1/media/out.png"])
+
+        # Verify third-party GET did NOT carry Authorization header!
+        third_party_headers = mock_get.call_args.kwargs["headers"]
+        self.assertNotIn("Authorization", third_party_headers)
+        self.assertNotIn("sk-secret-key-xyz", json.dumps(third_party_headers))
+
+        # Verify ModelPop multipart POST DID carry Authorization + Idempotency-Key + imageSize/quality
+        mp_headers = mock_post.call_args.kwargs["headers"]
+        self.assertEqual(mp_headers["Authorization"], "Bearer sk-secret-key-xyz")
+        self.assertTrue(mp_headers["Idempotency-Key"].startswith("dify-img-"))
+        mp_data = mock_post.call_args.kwargs["data"]
+        self.assertEqual(mp_data["imageSize"], "4K")
+        self.assertEqual(mp_data["quality"], "4K")
+
+    @patch("tools._client.requests.request")
+    def test_seedream_edit_routes_to_images_edits(self, mock_req: MagicMock) -> None:
+        client = ModelPopClient("sk-test")
+        mock_req.return_value = _mock_response(200, {"data": [{"url": "https://modelpop.dev/v1/media/sd.png"}]})
+        res = client.generate_image(
+            model_id="Seedream5.5",
+            prompt="Cyberpunk remix",
+            resolution="2K",
+            aspect_ratio="16:9",
+            reference_image_urls=["https://8.8.8.8/ref.png"],
+            resolve_dns=False,
+        )
+        self.assertEqual(res.state, "completed")
+        called_url = mock_req.call_args.args[1]
+        self.assertTrue(called_url.endswith("/v1/images/edits"))
+        sent_body = mock_req.call_args.kwargs["json"]
+        self.assertEqual(sent_body["size"], "2560x1440")
+        self.assertEqual(sent_body["image"], "https://8.8.8.8/ref.png")
+
+    def test_midjourney_v7_and_async_guards(self) -> None:
+        client = ModelPopClient("sk-test")
+        with self.assertRaises(ModelPopError):
+            client.generate_image(model_id="midjourney-imagine-v7", prompt="cat --hd")
+        with self.assertRaises(ModelPopError):
+            client.generate_image(model_id="midjourney-imagine-v7", prompt="cat", resolution="2K")
+        with self.assertRaises(ModelPopError):
+            client.generate_image(
+                model_id="midjourney-imagine",
+                prompt="cat",
+                reference_image_urls=["https://8.8.8.8/ref.png"],
+                resolve_dns=False,
+            )
+
+    def test_parse_url_list_and_no_forbidden_terms(self) -> None:
+        self.assertEqual(
+            parse_url_list("https://a.com/1.png, https://a.com/1.png\nhttps://b.com/2.png"),
+            ["https://a.com/1.png", "https://b.com/2.png"],
+        )
+        root = Path(__file__).resolve().parents[1]
+        for p in root.rglob("*"):
+            if p.is_file() and p.suffix in {".py", ".yaml", ".md"} and "tests" not in p.parts:
+                text = p.read_text(encoding="utf-8", errors="ignore").lower()
+                self.assertNotIn("creem", text, f"Forbidden token in {p}")
+
+
+if __name__ == "__main__":
+    unittest.main()
