@@ -14,6 +14,7 @@ from tools._client import (
     build_video_payload,
     extract_english_description,
     format_billing_expr_usd,
+    parse_strict_int,
     parse_url_list,
     resolve_seedream_size,
     validate_public_https_url,
@@ -333,6 +334,82 @@ class TestSecurityAndRetries(unittest.TestCase):
         self.assertEqual(len(res.inline_images), 1)
         self.assertEqual(res.inline_images[0], (png_bytes, "image/png"))
         self.assertTrue(mock_post.call_args.args[0].endswith("/v1/images/edits"))
+
+    def test_happywan_minimax_grok_haiku_pricing_accuracy(self) -> None:
+        hw = format_billing_expr_usd(
+            'u("resolution") == "480P" ? tier("480P", u("input_video_seconds") * 0.028 + u("seconds") * 0.028) : '
+            'tier("1080P", u("input_video_seconds") * 0.112 + u("seconds") * 0.112)'
+        )
+        self.assertEqual(hw, "480P: $0.028/s (out + ref video); 1080P: $0.112/s (out + ref video)")
+
+        mm_max = format_billing_expr_usd(
+            'u("resolution") == "768P" ? tier("768P", u("extra_input_images") * 0.032 + u("input_video_seconds") * 0 + u("seconds") * 0.076) : '
+            'tier("4K", u("extra_input_images") * 0.032 + u("input_video_seconds") * 0 + u("seconds") * 0.144)'
+        )
+        self.assertEqual(mm_max, "768P: $0.076/s, +$0.032/extra ref img; 4K: $0.144/s, +$0.032/extra ref img")
+
+        grok = format_billing_expr_usd(
+            'u("resolution") == "480p" ? tier("480p", u("input_images") * 0 + u("seconds") * 0.029) : '
+            'tier("1080p", u("input_images") * 0 + u("seconds") * 0.088)'
+        )
+        self.assertEqual(grok, "480p: $0.029/s; 1080p: $0.088/s")
+        self.assertNotIn("$0.00", grok)
+
+        haiku = format_billing_expr_usd(
+            'len <= 100000 ? tier("standard", p * 0.032 + c * 0.16 + cr * 0.0032) : '
+            'tier("long_context", p * 0.064 + c * 0.32 + cr * 0.0064)'
+        )
+        self.assertIn("standard (<=100K):", haiku)
+        self.assertIn("long_context (>100K):", haiku)
+
+    def test_parse_strict_int_handles_float_strings(self) -> None:
+        self.assertEqual(parse_strict_int(5, "duration"), 5)
+        self.assertEqual(parse_strict_int(5.0, "duration"), 5)
+        self.assertEqual(parse_strict_int("5.0", "duration"), 5)
+        self.assertEqual(parse_strict_int("-1", "duration"), -1)
+        for bad in ["5.5", "abc", True, float("nan"), float("inf"), ""]:
+            with self.assertRaises(ValueError):
+                parse_strict_int(bad, "duration")
+
+    @patch("tools._client.requests.request")
+    def test_poll_task_preserves_task_id_on_error(self, mock_req: MagicMock) -> None:
+        client = ModelPopClient("sk-test")
+        mock_req.return_value = _mock_response(503, {"error": {"message": "upstream blip"}})
+        with patch("tools._client.time.sleep", return_value=None):
+            with self.assertRaises(ModelPopError) as ctx:
+                client.poll_task(task_id="vid_keep_me_99", task_type="video", wait_seconds=30)
+        self.assertIn("vid_keep_me_99", str(ctx.exception))
+        self.assertIn("get_task", str(ctx.exception))
+
+    @patch("tools._client.requests.get")
+    def test_download_public_media_safe_redirect_and_ssrf_block(self, mock_get: MagicMock) -> None:
+        # 1. Valid HTTPS -> HTTPS 302 redirect succeeds with zero Authorization header
+        mock_get.side_effect = [
+            _mock_response(302, headers={"Location": "https://1.1.1.1/final.png"}),
+            _mock_response(200, content=b"\x89PNG\r\n\x1a\nOK", headers={"Content-Type": "image/png"}),
+        ]
+        data, mime = ModelPopClient.download_public_media("https://8.8.8.8/start.png", resolve_dns=False)
+        self.assertEqual(data, b"\x89PNG\r\n\x1a\nOK")
+        self.assertEqual(mime, "image/png")
+        self.assertEqual(mock_get.call_count, 2)
+        for call in mock_get.call_args_list:
+            self.assertNotIn("Authorization", call.kwargs["headers"])
+
+        # 2. 302 redirecting to private IP MUST be blocked before hop 2 executes
+        mock_get.reset_mock()
+        mock_get.side_effect = [
+            _mock_response(302, headers={"Location": "https://127.0.0.1/secret.png"}),
+        ]
+        with self.assertRaises(ModelPopError):
+            ModelPopClient.download_public_media("https://8.8.8.8/evil.png", resolve_dns=False)
+        self.assertEqual(mock_get.call_count, 1)
+
+        # 3. >3 redirects MUST fail cleanly
+        mock_get.reset_mock()
+        mock_get.side_effect = [_mock_response(302, headers={"Location": "https://8.8.8.8/loop.png"})] * 5
+        with self.assertRaises(ModelPopError):
+            ModelPopClient.download_public_media("https://8.8.8.8/loop.png", resolve_dns=False)
+        self.assertEqual(mock_get.call_count, 4)
 
     def test_parse_url_list_and_no_forbidden_terms(self) -> None:
         self.assertEqual(
