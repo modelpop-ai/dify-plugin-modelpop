@@ -7,7 +7,7 @@ from dify_plugin import Tool
 from dify_plugin.entities import ParameterOption
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from tools._client import ModelPopError, parse_url_list
+from tools._client import ModelPopError, parse_strict_int, parse_url_list
 from tools._common import build_client, deliver_media_result, model_options
 
 WAIT_SECONDS = 540
@@ -26,12 +26,7 @@ class GenerateVideoTool(Tool):
             raise ValueError("Model is required.")
 
         raw_dur = tool_parameters.get("duration")
-        duration: int | None = None
-        if raw_dur not in (None, ""):
-            try:
-                duration = int(raw_dur)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("Parameter 'duration' must be an integer.") from exc
+        duration: int | None = parse_strict_int(raw_dur, "duration") if raw_dur not in (None, "") else None
 
         audio_raw = str(tool_parameters.get("generate_audio") or "auto").strip().lower()
         generate_audio: bool | None = None

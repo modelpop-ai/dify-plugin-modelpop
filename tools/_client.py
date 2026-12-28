@@ -3,13 +3,14 @@ from __future__ import annotations
 import base64
 import ipaddress
 import json
+import math
 import re
 import socket
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import requests
 
@@ -128,6 +129,28 @@ def extract_english_description(raw_desc: Any) -> str:
     return text
 
 
+def parse_strict_int(raw: Any, name: str) -> int:
+    """Safely parse integer parameters from Dify (including float strings like '5.0')."""
+    if isinstance(raw, bool):
+        raise ValueError(f"Parameter '{name}' must be an integer.")
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            raise ValueError(f"Parameter '{name}' must be a whole integer.")
+        return int(raw)
+    text = str(raw).strip()
+    if not text:
+        raise ValueError(f"Parameter '{name}' must be an integer.")
+    try:
+        num = float(text)
+    except ValueError as exc:
+        raise ValueError(f"Parameter '{name}' must be an integer.") from exc
+    if not math.isfinite(num) or not num.is_integer():
+        raise ValueError(f"Parameter '{name}' must be a whole integer.")
+    return int(num)
+
+
 def _extract_tiers(raw: str) -> list[tuple[str, str]]:
     tiers: list[tuple[str, str]] = []
     idx = 0
@@ -158,6 +181,12 @@ def format_billing_expr_usd(expr: str) -> str:
     if not tiers:
         return raw
 
+    ctx_threshold_k: str | None = None
+    ctx_m = re.search(r"\blen\s*<=\s*(\d+)", raw)
+    if ctx_m:
+        thresh = int(ctx_m.group(1))
+        ctx_threshold_k = f"{thresh // 1000}K" if thresh >= 1000 and thresh % 1000 == 0 else str(thresh)
+
     parts: list[str] = []
     for label, body in tiers:
         seg_items: list[str] = []
@@ -171,43 +200,61 @@ def format_billing_expr_usd(expr: str) -> str:
         )
         for name, pat in token_specs:
             m = re.search(pat, body)
-            if m:
+            if m and float(m.group(1)) > 0:
                 seg_items.append(f"{name} {format_usd(float(m.group(1)))}/1M")
 
         # Video token rates (Seedance 2.5 / 2.0)
         vt_m = re.search(r'u\("tokens"\)\s*\*\s*([0-9.]+)\s*/\s*1000000', body)
-        if vt_m:
+        if vt_m and float(vt_m.group(1)) > 0:
             seg_items.append(f"{format_usd(float(vt_m.group(1)))}/1M video tokens")
 
-        # Per-second video rates
+        # Per-second video rates (+ input_video_seconds when positive, e.g. HappyWan)
         sec_m = re.search(r'u\("seconds"\)\s*\*\s*([0-9.]+)', body)
-        if sec_m:
-            seg_items.append(f"{format_usd(float(sec_m.group(1)))}/s")
+        in_vid_m = re.search(r'u\("input_video_seconds"\)\s*\*\s*([0-9.]+)', body)
+        sec_val = float(sec_m.group(1)) if sec_m else 0.0
+        in_vid_val = float(in_vid_m.group(1)) if in_vid_m else 0.0
+        if sec_val > 0 and in_vid_val > 0:
+            if abs(sec_val - in_vid_val) < 1e-9:
+                seg_items.append(f"{format_usd(sec_val)}/s (out + ref video)")
+            else:
+                seg_items.append(f"{format_usd(sec_val)}/s + {format_usd(in_vid_val)}/s ref video")
+        elif sec_val > 0:
+            seg_items.append(f"{format_usd(sec_val)}/s")
+        elif in_vid_val > 0:
+            seg_items.append(f"{format_usd(in_vid_val)}/s ref video")
 
-        # Per-image / grid / layer rates
+        # Per-image / grid / extra-ref rates (skip zero-cost $0 terms)
         for key, suffix in (
             ("image_count", "/img"),
             ("images", "/img"),
             ("images_up_to_1_5k", "/img (<=1.5K)"),
             ("images_above_1_5k", "/img (>1.5K)"),
             ("input_images", "/ref img"),
+            ("extra_input_images", "/extra ref img"),
             ("count", "/req"),
         ):
             im = re.search(rf'u\("{key}"\)\s*\*\s*([0-9.]+)', body)
-            if im:
-                seg_items.append(f"{format_usd(float(im.group(1)))}{suffix}")
+            if im and float(im.group(1)) > 0:
+                prefix = "+" if key == "extra_input_images" else ""
+                seg_items.append(f"{prefix}{format_usd(float(im.group(1)))}{suffix}")
 
         # Fixed per-image / per-request tier (e.g. gpt-image-2.6, nano-banana-2.1, midjourney)
         fixed_m = re.search(r"fixed\(\s*([0-9.]+)\s*\)", body)
-        if fixed_m and not seg_items:
+        if fixed_m and float(fixed_m.group(1)) > 0 and not seg_items:
             seg_items.append(f"{format_usd(float(fixed_m.group(1)))}/img")
 
         if seg_items:
             joined = ", ".join(seg_items)
-            if label.lower() == "base":
+            disp_label = label
+            if ctx_threshold_k:
+                if label.lower() == "standard":
+                    disp_label = f"standard (<={ctx_threshold_k})"
+                elif label.lower() == "long_context":
+                    disp_label = f"long_context (>{ctx_threshold_k})"
+            if disp_label.lower() == "base":
                 parts.append(joined)
             else:
-                parts.append(f"{label}: {joined}")
+                parts.append(f"{disp_label}: {joined}")
     return "; ".join(parts) if parts else raw
 
 
@@ -931,32 +978,63 @@ class ModelPopClient:
         return list(FALLBACK_IMAGE_MODELS) + list(FALLBACK_VIDEO_MODELS)
 
     @staticmethod
-    def download_public_media(url: str, *, resolve_dns: bool = True) -> tuple[bytes, str]:
-        """Download a public HTTPS media asset WITHOUT forwarding ModelPop Authorization headers."""
-        safe_url = validate_public_https_url(url, resolve_dns=resolve_dns)
-        try:
-            resp = requests.get(
-                safe_url,
-                headers={"User-Agent": USER_AGENT, "Accept": "image/*,video/*,*/*;q=0.8"},
-                timeout=30.0,
-                stream=True,
-                allow_redirects=False,
-            )
-        except requests.RequestException as exc:
-            raise ModelPopError(f"Failed downloading media URL: {exc.__class__.__name__}") from None
+    def download_public_media(
+        url: str,
+        *,
+        resolve_dns: bool = True,
+        max_redirects: int = 3,
+    ) -> tuple[bytes, str]:
+        """Download a public HTTPS media asset WITHOUT forwarding ModelPop Authorization headers.
 
+        Follows up to `max_redirects` (default 3) HTTP 3xx hops, re-validating every target URL
+        against SSRF public-HTTPS rules before issuing the next request.
+        """
+        current_url = validate_public_https_url(url, resolve_dns=resolve_dns)
+        resp: requests.Response | None = None
+        for hop in range(max_redirects + 1):
+            try:
+                resp = requests.get(
+                    current_url,
+                    headers={"User-Agent": USER_AGENT, "Accept": "image/*,video/*,*/*;q=0.8"},
+                    timeout=30.0,
+                    stream=True,
+                    allow_redirects=False,
+                )
+            except requests.RequestException as exc:
+                raise ModelPopError(f"Failed downloading media URL: {exc.__class__.__name__}") from None
+
+            if resp.status_code in {301, 302, 303, 307, 308}:
+                location = (resp.headers.get("Location") or "").strip()
+                resp.close()
+                if not location:
+                    raise ModelPopError(f"Media URL returned HTTP {resp.status_code} without Location header.")
+                if hop >= max_redirects:
+                    raise ModelPopError("Media URL exceeded maximum redirect limit (3).")
+                current_url = validate_public_https_url(
+                    urljoin(current_url, location),
+                    resolve_dns=resolve_dns,
+                )
+                continue
+            break
+
+        assert resp is not None
         if resp.status_code < 200 or resp.status_code >= 300:
-            raise ModelPopError(f"Media URL returned HTTP {resp.status_code}.")
+            code = resp.status_code
+            resp.close()
+            raise ModelPopError(f"Media URL returned HTTP {code}.")
 
         chunks: list[bytes] = []
         total = 0
-        for chunk in resp.iter_content(chunk_size=65536):
-            if not chunk:
-                continue
-            total += len(chunk)
-            if total > MAX_DOWNLOAD_BYTES:
-                raise ModelPopError("Media file exceeds 15 MiB plugin transfer limit.")
-            chunks.append(chunk)
+        try:
+            for chunk in resp.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_DOWNLOAD_BYTES:
+                    raise ModelPopError("Media file exceeds 15 MiB plugin transfer limit.")
+                chunks.append(chunk)
+        finally:
+            resp.close()
         data = b"".join(chunks)
         if not data:
             raise ModelPopError("Media URL returned an empty body.")
@@ -1232,9 +1310,16 @@ class ModelPopClient:
         poll_interval: float = 8.0,
         model_hint: str = "",
     ) -> MediaResult:
+        safe_id = validate_task_id(task_id)
         deadline = time.monotonic() + max(0, wait_seconds)
         while True:
-            result = self.get_task_once(task_id=task_id, task_type=task_type, model_hint=model_hint)
+            try:
+                result = self.get_task_once(task_id=safe_id, task_type=task_type, model_hint=model_hint)
+            except ModelPopError as exc:
+                raise ModelPopError(
+                    f"Polling task {safe_id} failed ({exc}). "
+                    f"Your job may still be running — call get_task with task_id='{safe_id}' instead of resubmitting."
+                ) from None
             if result.state in {"completed", "failed"}:
                 return result
             remaining = deadline - time.monotonic()

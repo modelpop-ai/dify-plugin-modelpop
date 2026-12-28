@@ -7,7 +7,7 @@ from dify_plugin import Tool
 from dify_plugin.entities import ParameterOption
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from tools._client import ModelPopError, parse_url_list
+from tools._client import ModelPopError, parse_strict_int, parse_url_list
 from tools._common import build_client, deliver_media_result, model_options
 
 
@@ -45,10 +45,9 @@ class GenerateImageTool(Tool):
             raise ValueError("Model is required.")
 
         raw_n = tool_parameters.get("n")
-        try:
-            count = int(raw_n) if raw_n not in (None, "") else 1
-        except (TypeError, ValueError) as exc:
-            raise ValueError("Parameter 'n' must be an integer between 1 and 4.") from exc
+        count = parse_strict_int(raw_n, "n") if raw_n not in (None, "") else 1
+        if count < 1 or count > 4:
+            raise ValueError("Parameter 'n' must be an integer between 1 and 4.")
 
         uploaded_blobs, file_urls = _extract_uploaded_files(tool_parameters.get("reference_images"))
         refs = parse_url_list([*file_urls, *parse_url_list(tool_parameters.get("reference_image_urls"))])

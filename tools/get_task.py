@@ -6,7 +6,7 @@ from typing import Any
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from tools._client import ModelPopError
+from tools._client import ModelPopError, parse_strict_int
 from tools._common import build_client, deliver_media_result
 
 
@@ -21,10 +21,7 @@ class GetTaskTool(Tool):
             task_type = "auto"
 
         raw_wait = tool_parameters.get("wait_seconds")
-        try:
-            wait_seconds = max(0, min(300, int(raw_wait))) if raw_wait not in (None, "") else 0
-        except (TypeError, ValueError) as exc:
-            raise ValueError("Parameter 'wait_seconds' must be an integer between 0 and 300.") from exc
+        wait_seconds = max(0, min(300, parse_strict_int(raw_wait, "wait_seconds"))) if raw_wait not in (None, "") else 0
 
         client = build_client(self)
         try:
