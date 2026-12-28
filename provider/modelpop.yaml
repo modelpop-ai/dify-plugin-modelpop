@@ -1,0 +1,35 @@
+identity:
+  author: modelpop
+  name: modelpop_media
+  label:
+    en_US: ModelPop AI Image & Video
+    zh_Hans: ModelPop AI 图片与视频
+  description:
+    en_US: Generate and edit images and videos with Meta Muse Video 2.0, Seedance 2.6, Kling 4.5, MAGI-2, HappyWan, MiniMax-H3, Nano Banana 3, GPT Image 2.6, Seedream 5.5, and Midjourney using one ModelPop AI API key.
+    zh_Hans: 使用一个 ModelPop AI API Key 调用 Meta Muse Video 2.0、Seedance 2.6、Kling 4.5、MAGI-2、HappyWan、MiniMax-H3、Nano Banana 3、GPT Image 2.6、Seedream 5.5 与 Midjourney 生成和编辑图片及视频。
+  icon: icon.png
+  tags:
+    - image
+    - videos
+credentials_for_provider:
+  api_key:
+    type: secret-input
+    required: true
+    label:
+      en_US: API Key
+      zh_Hans: API Key
+    placeholder:
+      en_US: sk-... (Your ModelPop AI API key)
+      zh_Hans: sk-...（你的 ModelPop AI API Key）
+    help:
+      en_US: Create a pay-as-you-go API key at modelpop.dev
+      zh_Hans: 在 modelpop.dev 控制台创建按量付费 API Key
+    url: https://modelpop.dev/
+tools:
+  - tools/list_models.yaml
+  - tools/generate_image.yaml
+  - tools/generate_video.yaml
+  - tools/get_task.yaml
+extra:
+  python:
+    source: provider/modelpop.py
