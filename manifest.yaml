@@ -1,0 +1,39 @@
+version: 0.1.0
+type: plugin
+author: modelpop
+name: modelpop_media
+label:
+  en_US: ModelPop AI Image & Video
+  zh_Hans: ModelPop AI 图片与视频
+description:
+  en_US: Generate and edit images and videos with Meta Muse Video 2.0, Seedance 2.6, Kling 4.5, MAGI-2, HappyWan, MiniMax-H3, Nano Banana 3, GPT Image 2.6, Seedream 5.5, and Midjourney using one ModelPop AI API key.
+  zh_Hans: 使用一个 ModelPop AI API Key 调用 Meta Muse Video 2.0、Seedance 2.6、Kling 4.5、MAGI-2、HappyWan、MiniMax-H3、Nano Banana 3、GPT Image 2.6、Seedream 5.5 与 Midjourney 生成和编辑图片及视频。
+icon: icon.png
+created_at: "2026-12-28T18:30:00+08:00"
+tags:
+  - image
+  - videos
+repo: https://github.com/modelpop-ai/dify-plugin-modelpop
+contact: support@modelpop.dev
+resource:
+  memory: 536870912
+  permission:
+    tool:
+      enabled: true
+plugins:
+  tools:
+    - provider/modelpop.yaml
+meta:
+  version: 0.0.1
+  arch:
+    - amd64
+    - arm64
+  minimum_dify_version: "1.0.0"
+  runner:
+    language: python
+    version: "3.12"
+    entrypoint: main
+privacy: PRIVACY.md
+network:
+  domains:
+    - modelpop.dev
