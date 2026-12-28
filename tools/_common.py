@@ -66,8 +66,16 @@ def deliver_media_result(
         "model": result.model,
         "task_id": result.task_id,
         "urls": result.urls,
+        "inline_image_count": len(result.inline_images),
     }
     yield tool.create_json_message(summary)
+
+    if attach_blobs and result.inline_images:
+        for idx, (data, mime) in enumerate(result.inline_images[:4], start=1):
+            yield tool.create_blob_message(
+                blob=data,
+                meta={"mime_type": mime, "filename": _safe_filename(result.model or kind, idx, mime)},
+            )
 
     if attach_blobs and result.urls:
         for idx, url in enumerate(result.urls[:4], start=1):
@@ -88,5 +96,9 @@ def deliver_media_result(
             lines.append(f"{idx}. {url}")
         lines.append("Note: Gateway media URLs are temporary; save assets to your own storage promptly.")
         yield tool.create_text_message("\n".join(lines))
+    elif result.inline_images:
+        yield tool.create_text_message(
+            f"Generated {len(result.inline_images)} {kind} file(s) ({result.model or 'ModelPop AI'})."
+        )
     else:
         yield tool.create_text_message(f"Task `{result.task_id}` completed with no media URL returned.")

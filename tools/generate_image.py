@@ -11,6 +11,27 @@ from tools._client import ModelPopError, parse_url_list
 from tools._common import build_client, deliver_media_result, model_options
 
 
+def _extract_uploaded_files(raw: Any) -> tuple[list[tuple[str, bytes, str]], list[str]]:
+    """Extract Dify File objects into (binary_uploads, https_urls)."""
+    blobs: list[tuple[str, bytes, str]] = []
+    urls: list[str] = []
+    if not raw:
+        return blobs, urls
+    items = raw if isinstance(raw, list) else [raw]
+    for idx, item in enumerate(items, start=1):
+        if item is None:
+            continue
+        blob_val = getattr(item, "blob", None)
+        mime_val = str(getattr(item, "mime_type", None) or "image/png")
+        name_val = str(getattr(item, "filename", None) or f"upload-{idx}.png")
+        url_val = str(getattr(item, "url", None) or "").strip()
+        if isinstance(blob_val, (bytes, bytearray)) and blob_val:
+            blobs.append((name_val, bytes(blob_val), mime_val))
+        elif url_val.lower().startswith("https://"):
+            urls.append(url_val)
+    return blobs, urls
+
+
 class GenerateImageTool(Tool):
     def _fetch_parameter_options(self, parameter: str) -> list[ParameterOption]:
         return model_options("image") if parameter == "model" else []
@@ -29,7 +50,8 @@ class GenerateImageTool(Tool):
         except (TypeError, ValueError) as exc:
             raise ValueError("Parameter 'n' must be an integer between 1 and 4.") from exc
 
-        refs = parse_url_list(tool_parameters.get("reference_image_urls"))
+        uploaded_blobs, file_urls = _extract_uploaded_files(tool_parameters.get("reference_images"))
+        refs = parse_url_list([*file_urls, *parse_url_list(tool_parameters.get("reference_image_urls"))])
         client = build_client(self)
         try:
             result = client.generate_image(
@@ -40,6 +62,7 @@ class GenerateImageTool(Tool):
                 size=str(tool_parameters.get("size") or ""),
                 n=count,
                 reference_image_urls=refs,
+                reference_image_files=uploaded_blobs,
                 wait_seconds=300,
             )
             yield from deliver_media_result(self, result, kind="image", attach_blobs=True)

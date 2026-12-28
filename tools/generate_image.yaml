@@ -32,6 +32,17 @@ parameters:
       en_US: Populated live from modelpop.dev/api/pricing (for example nano-banana-3, gpt-image-2.6-flare, Seedream5.5, midjourney-imagine-v8.2).
       zh_Hans: 从 modelpop.dev/api/pricing 实时拉取（如 nano-banana-3、gpt-image-2.6-flare、Seedream5.5、midjourney-imagine-v8.2）。
     llm_description: Exact ModelPop AI image model ID (default nano-banana-3 or gpt-image-2.6-flare if unspecified).
+  - name: reference_images
+    type: files
+    required: false
+    form: llm
+    label:
+      en_US: Reference image files
+      zh_Hans: 上传参考图
+    human_description:
+      en_US: Optional. Upload reference images directly in Dify Chatflow/Workflow for image editing.
+      zh_Hans: 可选。在 Dify 对话或工作流中直接上传参考图片进行编辑。
+    llm_description: Optional uploaded reference image files to edit or combine according to the prompt.
   - name: reference_image_urls
     type: string
     required: false

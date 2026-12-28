@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import ipaddress
+import json
 import re
 import socket
 import time
@@ -97,8 +99,140 @@ class MediaResult:
     model: str = ""
     task_id: str = ""
     urls: list[str] = field(default_factory=list)
+    inline_images: list[tuple[bytes, str]] = field(default_factory=list)
     message: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
+
+
+def format_usd(amount: float) -> str:
+    text = f"{amount:.6f}".rstrip("0").rstrip(".")
+    if "." not in text:
+        return f"${text}.00"
+    decimals = text.split(".", 1)[1]
+    if len(decimals) == 1:
+        text += "0"
+    return f"${text}"
+
+
+def extract_english_description(raw_desc: Any) -> str:
+    if isinstance(raw_desc, dict):
+        return str(raw_desc.get("en") or raw_desc.get("zh-CN") or next(iter(raw_desc.values()), "")).strip()
+    text = str(raw_desc or "").strip()
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                return str(parsed.get("en") or parsed.get("zh-CN") or next(iter(parsed.values()), "")).strip()
+        except ValueError:
+            pass
+    return text
+
+
+def _extract_tiers(raw: str) -> list[tuple[str, str]]:
+    tiers: list[tuple[str, str]] = []
+    idx = 0
+    for match in re.finditer(r'tier\(\s*"([^"]+)"\s*,', raw):
+        if match.start() < idx:
+            continue
+        label = match.group(1)
+        pos = match.end()
+        depth = 1
+        while pos < len(raw) and depth > 0:
+            ch = raw[pos]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            pos += 1
+        if depth == 0:
+            tiers.append((label, raw[match.end() : pos - 1].strip()))
+            idx = pos
+    return tiers
+
+
+def format_billing_expr_usd(expr: str) -> str:
+    raw = (expr or "").strip()
+    if not raw:
+        return "See https://modelpop.dev/pricing"
+    tiers = _extract_tiers(raw)
+    if not tiers:
+        return raw
+
+    parts: list[str] = []
+    for label, body in tiers:
+        seg_items: list[str] = []
+        # Token rates (per 1M tokens)
+        token_specs = (
+            ("Input", r"\bp\s*\*\s*([0-9.]+)"),
+            ("Output", r"\bc\s*\*\s*([0-9.]+)"),
+            ("Cache Read", r"\bcr\s*\*\s*([0-9.]+)"),
+            ("Cache Write 5m", r"\bcc\s*\*\s*([0-9.]+)"),
+            ("Cache Write 1h", r"\bcc1h\s*\*\s*([0-9.]+)"),
+        )
+        for name, pat in token_specs:
+            m = re.search(pat, body)
+            if m:
+                seg_items.append(f"{name} {format_usd(float(m.group(1)))}/1M")
+
+        # Video token rates (Seedance 2.5 / 2.0)
+        vt_m = re.search(r'u\("tokens"\)\s*\*\s*([0-9.]+)\s*/\s*1000000', body)
+        if vt_m:
+            seg_items.append(f"{format_usd(float(vt_m.group(1)))}/1M video tokens")
+
+        # Per-second video rates
+        sec_m = re.search(r'u\("seconds"\)\s*\*\s*([0-9.]+)', body)
+        if sec_m:
+            seg_items.append(f"{format_usd(float(sec_m.group(1)))}/s")
+
+        # Per-image / grid / layer rates
+        for key, suffix in (
+            ("image_count", "/img"),
+            ("images", "/img"),
+            ("images_up_to_1_5k", "/img (<=1.5K)"),
+            ("images_above_1_5k", "/img (>1.5K)"),
+            ("input_images", "/ref img"),
+            ("count", "/req"),
+        ):
+            im = re.search(rf'u\("{key}"\)\s*\*\s*([0-9.]+)', body)
+            if im:
+                seg_items.append(f"{format_usd(float(im.group(1)))}{suffix}")
+
+        # Fixed per-image / per-request tier (e.g. gpt-image-2.6, nano-banana-2.1, midjourney)
+        fixed_m = re.search(r"fixed\(\s*([0-9.]+)\s*\)", body)
+        if fixed_m and not seg_items:
+            seg_items.append(f"{format_usd(float(fixed_m.group(1)))}/img")
+
+        if seg_items:
+            joined = ", ".join(seg_items)
+            if label.lower() == "base":
+                parts.append(joined)
+            else:
+                parts.append(f"{label}: {joined}")
+    return "; ".join(parts) if parts else raw
+
+
+def _collect_b64_images(payload: Any) -> list[tuple[bytes, str]]:
+    out: list[tuple[bytes, str]] = []
+    if not isinstance(payload, dict):
+        return out
+    items = payload.get("data")
+    if not isinstance(items, list):
+        return out
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        b64_val = item.get("b64_json")
+        if isinstance(b64_val, str) and b64_val.strip():
+            try:
+                raw_bytes = base64.b64decode(b64_val.strip(), validate=True)
+            except (ValueError, TypeError):
+                continue
+            if raw_bytes:
+                mime = "image/jpeg" if raw_bytes.startswith(b"\xff\xd8\xff") else (
+                    "image/webp" if raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP" else "image/png"
+                )
+                out.append((raw_bytes, mime))
+    return out
 
 
 def parse_url_list(raw: Any) -> list[str]:
@@ -839,6 +973,7 @@ class ModelPopClient:
         size: str = "",
         n: int = 1,
         reference_image_urls: list[str] | None = None,
+        reference_image_files: list[tuple[str, bytes, str]] | None = None,
         wait_seconds: int = 300,
         resolve_dns: bool = True,
     ) -> MediaResult:
@@ -852,6 +987,8 @@ class ModelPopClient:
         ar = "" if (aspect_ratio or "").strip().lower() == "auto" else (aspect_ratio or "").strip()
         clean_size = (size or "").strip()
         refs = list(reference_image_urls or [])
+        uploaded_files = list(reference_image_files or [])
+        total_refs = len(refs) + len(uploaded_files)
 
         is_async_mj = is_async_midjourney(clean_model)
         is_sync_mj = low.startswith("midjourney-imagine-") and not is_async_mj
@@ -869,10 +1006,14 @@ class ModelPopClient:
                     "Remove unsupported flags or switch to midjourney-imagine-v8.2."
                 )
 
-        if is_async_mj and refs:
+        if is_async_mj and total_refs > 0:
             raise ModelPopError(
                 f"Async {clean_model} (/generations) does not support reference images. "
                 "Use midjourney-imagine-v8.2 for reference images."
+            )
+        if (is_sync_mj or is_seedream) and uploaded_files:
+            raise ModelPopError(
+                f"{clean_model} requires public https:// reference_image_urls rather than raw uploaded file blobs."
             )
         if is_sync_mj and len(refs) > 1:
             raise ModelPopError(f"{clean_model} supports at most 1 reference image URL.")
@@ -882,12 +1023,15 @@ class ModelPopClient:
         idem_key = f"dify-img-{uuid.uuid4()}"
 
         # Unified-clarity & OpenAI-compatible image edits require multipart/form-data on /v1/images/edits
-        if not is_mj and not is_seedream and refs:
-            if len(refs) > MAX_REF_IMAGES:
+        if not is_mj and not is_seedream and total_refs > 0:
+            if total_refs > MAX_REF_IMAGES:
                 raise ModelPopError(f"At most {MAX_REF_IMAGES} reference images are supported per request.")
             files_param: list[tuple[str, tuple[str, bytes, str]]] = []
-            field_name = "image[]" if len(refs) > 1 else "image"
-            for idx, ref_url in enumerate(refs, start=1):
+            field_name = "image[]" if total_refs > 1 else "image"
+            for fname, img_bytes, img_mime in uploaded_files:
+                safe_mime = img_mime if (img_mime or "").startswith("image/") else "image/png"
+                files_param.append((field_name, (fname or "reference.png", img_bytes, safe_mime)))
+            for idx, ref_url in enumerate(refs, start=len(uploaded_files) + 1):
                 img_bytes, img_mime = self.download_public_media(ref_url, resolve_dns=resolve_dns)
                 if not img_mime.startswith("image/"):
                     img_mime = "image/png"
@@ -927,7 +1071,13 @@ class ModelPopClient:
                     raise ModelPopError(last_edit_err) from None
                 if 200 <= resp.status_code < 300:
                     data = resp.json() if resp.content else {}
-                    return MediaResult(state="completed", model=clean_model, urls=_collect_media_urls(data), raw=data)
+                    return MediaResult(
+                        state="completed",
+                        model=clean_model,
+                        urls=_collect_media_urls(data),
+                        inline_images=_collect_b64_images(data),
+                        raw=data,
+                    )
                 msg = _extract_error_message(resp)
                 if resp.status_code in RETRYABLE_STATUSES and attempt < 3:
                     time.sleep(min(2.0 * attempt, 5.0))
@@ -979,15 +1129,22 @@ class ModelPopClient:
             max_attempts=3,
         )
         urls = _collect_media_urls(data)
-        if urls and not is_async_mj:
-            return MediaResult(state="completed", model=clean_model, urls=urls, raw=data)
+        inline_images = _collect_b64_images(data)
+        if (urls or inline_images) and not is_async_mj:
+            return MediaResult(
+                state="completed",
+                model=clean_model,
+                urls=urls,
+                inline_images=inline_images,
+                raw=data,
+            )
 
         task_id = _extract_task_id(data)
         if task_id:
             if wait_seconds > 0:
                 return self.poll_task(task_id=task_id, task_type="image", wait_seconds=wait_seconds, model_hint=clean_model)
             return MediaResult(state="running", model=clean_model, task_id=task_id, raw=data)
-        return MediaResult(state="completed", model=clean_model, urls=urls, raw=data)
+        return MediaResult(state="completed", model=clean_model, urls=urls, inline_images=inline_images, raw=data)
 
     def submit_video(
         self,
