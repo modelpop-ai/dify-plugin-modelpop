@@ -1,0 +1,64 @@
+identity:
+  name: get_task
+  author: modelpop
+  label:
+    en_US: Get Generation Task
+    zh_Hans: 查询生成任务
+description:
+  human:
+    en_US: Check status or poll a running ModelPop AI video (/v1/videos/{task_id}) or async Midjourney (/generations/{task_id}) job.
+    zh_Hans: 查询或轮询 ModelPop AI 异步视频（/v1/videos/{task_id}）或 Midjourney（/generations/{task_id}）任务进度与结果链接。
+  llm: Checks status and retrieves the final output media URL for a ModelPop AI async video or image task ID.
+parameters:
+  - name: task_id
+    type: string
+    required: true
+    form: llm
+    label:
+      en_US: Task ID
+      zh_Hans: 任务 ID
+    human_description:
+      en_US: The task_id returned by Generate Video or Generate Image.
+      zh_Hans: 由生成视频或生成图片工具返回的 task_id。
+    llm_description: Task ID returned by generate_video or generate_image.
+  - name: task_type
+    type: select
+    required: false
+    form: llm
+    default: auto
+    label:
+      en_US: Task type
+      zh_Hans: 任务类型
+    human_description:
+      en_US: Auto checks /v1/videos first, then /generations.
+      zh_Hans: auto 会先查 /v1/videos，再回退查 /generations。
+    llm_description: Task endpoint selector ('auto', 'video', or 'image').
+    options:
+      - value: auto
+        label:
+          en_US: Auto
+          zh_Hans: 自动识别
+      - value: video
+        label:
+          en_US: Video (/v1/videos)
+          zh_Hans: 视频任务
+      - value: image
+        label:
+          en_US: Image (/generations)
+          zh_Hans: 图片任务
+  - name: wait_seconds
+    type: number
+    required: false
+    form: form
+    default: 0
+    min: 0
+    max: 300
+    label:
+      en_US: Wait seconds
+      zh_Hans: 最大等待秒数
+    human_description:
+      en_US: Optional polling window in seconds (0 = single instant check; up to 300s).
+      zh_Hans: 可选轮询等待秒数（0 表示仅查一次，最高 300 秒）。
+extra:
+  python:
+    source: tools/get_task.py

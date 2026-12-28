@@ -1,0 +1,55 @@
+identity:
+  name: list_models
+  author: modelpop
+  label:
+    en_US: List Models & Pricing
+    zh_Hans: 查询模型与价格
+description:
+  human:
+    en_US: List live enabled models and real USD selling prices from ModelPop AI (no API key required).
+    zh_Hans: 查询 ModelPop AI 实时在线模型清单与美元单价（无需消耗额度）。
+  llm: Lists live enabled models and real USD pricing on ModelPop AI. Filter by modality (all, image, video, text) or search keyword before calling generate_image or generate_video.
+parameters:
+  - name: modality
+    type: select
+    required: false
+    form: llm
+    default: all
+    label:
+      en_US: Modality
+      zh_Hans: 模态类型
+    human_description:
+      en_US: Filter models by modality.
+      zh_Hans: 按模型模态筛选。
+    llm_description: Filter models by modality ('all', 'image', 'video', or 'text').
+    options:
+      - value: all
+        label:
+          en_US: All models
+          zh_Hans: 全部模型
+      - value: image
+        label:
+          en_US: Image models
+          zh_Hans: 图片模型
+      - value: video
+        label:
+          en_US: Video models
+          zh_Hans: 视频模型
+      - value: text
+        label:
+          en_US: Text / LLM models
+          zh_Hans: 文本对话模型
+  - name: search
+    type: string
+    required: false
+    form: llm
+    label:
+      en_US: Search keyword
+      zh_Hans: 搜索关键词
+    human_description:
+      en_US: Optional case-insensitive filter (for example muse, seedance, kling, nano-banana, claude).
+      zh_Hans: 可选，不区分大小写的关键词筛选（如 muse、seedance、kling、nano-banana、claude）。
+    llm_description: Optional case-insensitive substring filter on model ID or description.
+extra:
+  python:
+    source: tools/list_models.py
