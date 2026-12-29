@@ -28,17 +28,30 @@ class ListModelsTool(Tool):
             if query and query not in name.lower() and query not in desc.lower():
                 continue
             billing_expr = str(entry.get("billing_expr") or "").strip()
-            pricing_usd = format_billing_expr_usd(billing_expr)
-            rows.append(
-                {
-                    "model": name,
-                    "pricing_usd": pricing_usd,
-                    "billing_expr": billing_expr,
-                    "description": desc[:220],
-                    "endpoints": entry.get("supported_endpoint_types") or [],
-                    "pricing_url": f"https://modelpop.dev/pricing/{name}",
-                }
+            schema_cfg = entry.get("billing_usage_schema_config")
+            disabled_combos = (
+                schema_cfg.get("disabled_combinations")
+                if isinstance(schema_cfg, dict)
+                else None
             )
+            usage_schema = entry.get("billing_usage_schema")
+            pricing_usd = format_billing_expr_usd(
+                billing_expr,
+                disabled_combinations=disabled_combos if isinstance(disabled_combos, list) else None,
+                usage_schema=usage_schema if isinstance(usage_schema, dict) else None,
+                model_name=name,
+            )
+            row: dict[str, Any] = {
+                "model": name,
+                "pricing_usd": pricing_usd,
+                "billing_expr": billing_expr,
+                "description": desc[:220],
+                "endpoints": entry.get("supported_endpoint_types") or [],
+                "pricing_url": f"https://modelpop.dev/pricing/{name}",
+            }
+            if isinstance(disabled_combos, list) and disabled_combos:
+                row["disabled_combinations"] = disabled_combos
+            rows.append(row)
 
         if not rows and not catalog:
             for name in sorted(allowed_ids):

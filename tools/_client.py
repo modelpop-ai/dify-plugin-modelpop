@@ -15,7 +15,7 @@ from urllib.parse import quote, urljoin, urlparse
 import requests
 
 BASE_URL = "https://modelpop.dev"
-USER_AGENT = "dify-plugin-modelpop/0.1.0"
+USER_AGENT = "dify-plugin-modelpop/0.1.1"
 MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB safe cap for Dify blob / edit uploads
 MAX_REF_IMAGES = 10
 RETRYABLE_STATUSES = {429, 502, 503, 504}
@@ -173,7 +173,49 @@ def _extract_tiers(raw: str) -> list[tuple[str, str]]:
     return tiers
 
 
-def format_billing_expr_usd(expr: str) -> str:
+def _is_tier_label_disabled(
+    label: str, disabled_combinations: list[dict[str, Any]] | None
+) -> bool:
+    if not disabled_combinations:
+        return False
+    tokens = {part.strip().lower() for part in label.split("·") if part.strip()}
+    if not tokens:
+        return False
+    for combo in disabled_combinations:
+        if not isinstance(combo, dict) or not combo:
+            continue
+        vals = [str(v).strip().lower() for v in combo.values() if str(v).strip()]
+        if vals and all(v in tokens for v in vals):
+            return True
+    return False
+
+
+def _resolve_image_unit_suffix(
+    usage_schema: dict[str, Any] | None, model_name: str | None = None
+) -> str:
+    if isinstance(usage_schema, dict):
+        images_field = usage_schema.get("images")
+        if isinstance(images_field, dict):
+            unit_label = images_field.get("unitLabel")
+            en_unit = ""
+            if isinstance(unit_label, dict):
+                en_unit = str(unit_label.get("en") or "").strip()
+            elif isinstance(unit_label, str):
+                en_unit = unit_label.strip()
+            if en_unit and "grid" in en_unit.lower():
+                return f"/{en_unit}"
+    if (model_name or "").strip().lower() == "midjourney-imagine":
+        return "/four-image grid"
+    return "/img"
+
+
+def format_billing_expr_usd(
+    expr: str,
+    *,
+    disabled_combinations: list[dict[str, Any]] | None = None,
+    usage_schema: dict[str, Any] | None = None,
+    model_name: str | None = None,
+) -> str:
     raw = (expr or "").strip()
     if not raw:
         return "See https://modelpop.dev/pricing"
@@ -187,8 +229,11 @@ def format_billing_expr_usd(expr: str) -> str:
         thresh = int(ctx_m.group(1))
         ctx_threshold_k = f"{thresh // 1000}K" if thresh >= 1000 and thresh % 1000 == 0 else str(thresh)
 
+    image_unit_suffix = _resolve_image_unit_suffix(usage_schema, model_name)
     parts: list[str] = []
     for label, body in tiers:
+        if _is_tier_label_disabled(label, disabled_combinations):
+            continue
         seg_items: list[str] = []
         # Token rates (per 1M tokens)
         token_specs = (
@@ -226,7 +271,7 @@ def format_billing_expr_usd(expr: str) -> str:
         # Per-image / grid / extra-ref rates (skip zero-cost $0 terms)
         for key, suffix in (
             ("image_count", "/img"),
-            ("images", "/img"),
+            ("images", image_unit_suffix),
             ("images_up_to_1_5k", "/img (<=1.5K)"),
             ("images_above_1_5k", "/img (>1.5K)"),
             ("input_images", "/ref img"),
@@ -241,7 +286,7 @@ def format_billing_expr_usd(expr: str) -> str:
         # Fixed per-image / per-request tier (e.g. gpt-image-2.6, nano-banana-2.1, midjourney)
         fixed_m = re.search(r"fixed\(\s*([0-9.]+)\s*\)", body)
         if fixed_m and float(fixed_m.group(1)) > 0 and not seg_items:
-            seg_items.append(f"{format_usd(float(fixed_m.group(1)))}/img")
+            seg_items.append(f"{format_usd(float(fixed_m.group(1)))}{image_unit_suffix}")
 
         if seg_items:
             joined = ", ".join(seg_items)
@@ -255,7 +300,11 @@ def format_billing_expr_usd(expr: str) -> str:
                 parts.append(joined)
             else:
                 parts.append(f"{disp_label}: {joined}")
-    return "; ".join(parts) if parts else raw
+    if parts:
+        return "; ".join(parts)
+    if disabled_combinations:
+        return "See https://modelpop.dev/pricing"
+    return raw
 
 
 def _collect_b64_images(payload: Any) -> list[tuple[bytes, str]]:
@@ -487,6 +536,106 @@ def _extract_failure_reason(payload: dict[str, Any]) -> str:
     return "Generation failed upstream."
 
 
+DEFAULT_VIDEO_DISABLED_COMBINATIONS: dict[str, list[dict[str, str]]] = {
+    "minimax-h3": [{"resolution": "4k"}],
+    "seedance-2.0": [
+        {"resolution": "4k", "video_input": "none"},
+        {"resolution": "4k", "video_input": "video"},
+    ],
+    "seedance-2.0-cn": [
+        {"resolution": "2k", "video_input": "none"},
+        {"resolution": "2k", "video_input": "video"},
+    ],
+    "seedance-2.0-fast": [
+        {"resolution": "1080p", "video_input": "none"},
+        {"resolution": "1080p", "video_input": "video"},
+        {"resolution": "4k", "video_input": "none"},
+        {"resolution": "4k", "video_input": "video"},
+    ],
+    "seedance-2.0-fast-cn": [
+        {"resolution": "1080p", "video_input": "none"},
+        {"resolution": "1080p", "video_input": "video"},
+        {"resolution": "4k", "video_input": "none"},
+        {"resolution": "4k", "video_input": "video"},
+    ],
+    "seedance-2.0-mini": [
+        {"resolution": "1080p", "video_input": "none"},
+        {"resolution": "1080p", "video_input": "video"},
+        {"resolution": "4k", "video_input": "none"},
+        {"resolution": "4k", "video_input": "video"},
+    ],
+    "seedance-2.0-mini-cn": [
+        {"resolution": "1080p", "video_input": "none"},
+        {"resolution": "1080p", "video_input": "video"},
+        {"resolution": "4k", "video_input": "none"},
+        {"resolution": "4k", "video_input": "video"},
+    ],
+    "seedance-2.5": [
+        {"resolution": "4k", "video_input": "none"},
+        {"resolution": "4k", "video_input": "video"},
+    ],
+    "seedance-2.5-cn": [
+        {"resolution": "2k", "video_input": "none"},
+        {"resolution": "2k", "video_input": "video"},
+    ],
+    "seedance-2.5-flash": [
+        {"resolution": "480p", "video_input": "video"},
+        {"resolution": "1080p", "video_input": "none"},
+        {"resolution": "1080p", "video_input": "video"},
+        {"resolution": "2k", "video_input": "none"},
+        {"resolution": "2k", "video_input": "video"},
+        {"resolution": "4k", "video_input": "none"},
+        {"resolution": "4k", "video_input": "video"},
+    ],
+    "seedance-2.5-flash-cn": [
+        {"resolution": "1080p", "video_input": "none"},
+        {"resolution": "1080p", "video_input": "video"},
+        {"resolution": "2k", "video_input": "none"},
+        {"resolution": "2k", "video_input": "video"},
+        {"resolution": "4k", "video_input": "none"},
+        {"resolution": "4k", "video_input": "video"},
+    ],
+}
+
+
+def _check_disabled_video_combination(
+    model_id: str,
+    resolution: str,
+    has_ref_video: bool,
+    disabled_combinations: list[dict[str, Any]] | None = None,
+) -> None:
+    res_low = (resolution or "").strip().lower()
+    if not res_low:
+        return
+    combos = (
+        disabled_combinations
+        if disabled_combinations is not None
+        else DEFAULT_VIDEO_DISABLED_COMBINATIONS.get(model_id.strip().lower(), [])
+    )
+    if not combos:
+        return
+    actual = {
+        "resolution": res_low,
+        "video_input": "video" if has_ref_video else "none",
+    }
+    for combo in combos:
+        if not isinstance(combo, dict) or not combo:
+            continue
+        matched = True
+        for k, v in combo.items():
+            key_low = str(k).strip().lower()
+            val_low = str(v).strip().lower()
+            if not key_low or not val_low or actual.get(key_low) != val_low:
+                matched = False
+                break
+        if matched:
+            desc = ", ".join(f"{k}={v}" for k, v in combo.items())
+            raise ModelPopError(
+                f"{model_id} does not support the disabled tier combination ({desc}). "
+                "Please choose an enabled resolution/reference-video tier (see https://modelpop.dev/pricing)."
+            )
+
+
 def build_video_payload(
     *,
     model_id: str,
@@ -500,6 +649,7 @@ def build_video_payload(
     reference_image_urls: list[str] | None = None,
     reference_video_urls: list[str] | None = None,
     reference_audio_urls: list[str] | None = None,
+    disabled_combinations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     clean_model = (model_id or "").strip()
     clean_prompt = (prompt or "").strip()
@@ -522,6 +672,7 @@ def build_video_payload(
             raise ModelPopError("All media reference inputs must be public https:// URLs.")
 
     body: dict[str, Any] = {"model": clean_model, "prompt": clean_prompt}
+    _check_disabled_video_combination(clean_model, res, bool(vids), disabled_combinations)
 
     if low in {"seedance-2.6", "seedance-2.6-flash"}:
         is_flash = low == "seedance-2.6-flash"
