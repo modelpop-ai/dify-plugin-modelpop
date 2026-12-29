@@ -362,6 +362,133 @@ class TestSecurityAndRetries(unittest.TestCase):
         self.assertIn("standard (<=100K):", haiku)
         self.assertIn("long_context (>100K):", haiku)
 
+    def test_disabled_combinations_excluded_and_midjourney_grid_unit(self) -> None:
+        # 1. seedance-2.5-flash disables 480p·video ($3.90) while keeping 480p·none / 720p·none / 720p·video
+        s25f = format_billing_expr_usd(
+            'u("resolution") == "480p" && u("video_input") == "none" ? tier("480p·none", u("tokens") * 6.8 / 1000000) : '
+            'u("resolution") == "480p" && u("video_input") == "video" ? tier("480p·video", u("tokens") * 3.9 / 1000000) : '
+            'u("resolution") == "720p" && u("video_input") == "none" ? tier("720p·none", u("tokens") * 5.5 / 1000000) : '
+            'tier("720p·video", u("tokens") * 3.4 / 1000000)',
+            disabled_combinations=[{"resolution": "480p", "video_input": "video"}],
+        )
+        self.assertNotIn("480p·video", s25f)
+        self.assertNotIn("$3.90", s25f)
+        self.assertIn("480p·none: $6.80/1M video tokens", s25f)
+        self.assertIn("720p·none: $5.50/1M video tokens", s25f)
+        self.assertIn("720p·video: $3.40/1M video tokens", s25f)
+
+        # 2. seedance-2.0-fast disables 1080p·none ($4.40) and 1080p·video ($2.60)
+        s20f = format_billing_expr_usd(
+            'u("resolution") == "480p" && u("video_input") == "none" ? tier("480p·none", u("tokens") * 3.95 / 1000000) : '
+            'u("resolution") == "480p" && u("video_input") == "video" ? tier("480p·video", u("tokens") * 2.35 / 1000000) : '
+            'u("resolution") == "720p" && u("video_input") == "none" ? tier("720p·none", u("tokens") * 3.95 / 1000000) : '
+            'u("resolution") == "720p" && u("video_input") == "video" ? tier("720p·video", u("tokens") * 2.35 / 1000000) : '
+            'u("resolution") == "1080p" && u("video_input") == "none" ? tier("1080p·none", u("tokens") * 4.4 / 1000000) : '
+            'tier("1080p·video", u("tokens") * 2.6 / 1000000)',
+            disabled_combinations=[
+                {"resolution": "1080p", "video_input": "none"},
+                {"resolution": "1080p", "video_input": "video"},
+            ],
+        )
+        self.assertNotIn("1080p", s20f)
+        self.assertNotIn("$4.40", s20f)
+        self.assertNotIn("$2.60", s20f)
+        self.assertIn("480p·none: $3.95/1M video tokens", s20f)
+        self.assertIn("720p·video: $2.35/1M video tokens", s20f)
+
+        # 3. seedance-2.0-mini disables 1080p·none ($2.50) and 1080p·video ($1.50)
+        s20m = format_billing_expr_usd(
+            'u("resolution") == "480p" && u("video_input") == "none" ? tier("480p·none", u("tokens") * 2.25 / 1000000) : '
+            'u("resolution") == "480p" && u("video_input") == "video" ? tier("480p·video", u("tokens") * 1.35 / 1000000) : '
+            'u("resolution") == "720p" && u("video_input") == "none" ? tier("720p·none", u("tokens") * 2.25 / 1000000) : '
+            'u("resolution") == "720p" && u("video_input") == "video" ? tier("720p·video", u("tokens") * 1.35 / 1000000) : '
+            'u("resolution") == "1080p" && u("video_input") == "none" ? tier("1080p·none", u("tokens") * 2.5 / 1000000) : '
+            'tier("1080p·video", u("tokens") * 1.5 / 1000000)',
+            disabled_combinations=[
+                {"resolution": "1080p", "video_input": "none"},
+                {"resolution": "1080p", "video_input": "video"},
+            ],
+        )
+        self.assertNotIn("1080p", s20m)
+        self.assertNotIn("$2.50", s20m)
+        self.assertNotIn("$1.50", s20m)
+        self.assertIn("480p·none: $2.25/1M video tokens", s20m)
+        self.assertIn("720p·video: $1.35/1M video tokens", s20m)
+
+        # 4. Async midjourney-imagine uses four-image grid (NEVER /img)
+        mj = format_billing_expr_usd(
+            'tier("base", u("images") * 0.045)',
+            usage_schema={"images": {"type": "number", "unit": "count", "unitLabel": {"en": "four-image grid", "zh": "组四宫格"}}},
+            model_name="midjourney-imagine",
+        )
+        self.assertEqual(mj, "$0.045/four-image grid")
+        self.assertNotIn("/img", mj)
+
+    def test_preflight_blocks_all_38_disabled_combinations_and_allows_54_valid_controls(self) -> None:
+        disabled_cases = [
+            ("MiniMax-H3", "4K", False),
+            ("seedance-2.0", "4k", False),
+            ("seedance-2.0", "4k", True),
+            ("seedance-2.0-cn", "2k", False),
+            ("seedance-2.0-cn", "2k", True),
+            ("seedance-2.0-fast", "1080p", False),
+            ("seedance-2.0-fast", "1080p", True),
+            ("seedance-2.0-fast", "4k", False),
+            ("seedance-2.0-fast", "4k", True),
+            ("seedance-2.0-fast-cn", "1080p", False),
+            ("seedance-2.0-fast-cn", "1080p", True),
+            ("seedance-2.0-fast-cn", "4k", False),
+            ("seedance-2.0-fast-cn", "4k", True),
+            ("seedance-2.0-mini", "1080p", False),
+            ("seedance-2.0-mini", "1080p", True),
+            ("seedance-2.0-mini", "4k", False),
+            ("seedance-2.0-mini", "4k", True),
+            ("seedance-2.0-mini-cn", "1080p", False),
+            ("seedance-2.0-mini-cn", "1080p", True),
+            ("seedance-2.0-mini-cn", "4k", False),
+            ("seedance-2.0-mini-cn", "4k", True),
+            ("seedance-2.5", "4k", False),
+            ("seedance-2.5", "4k", True),
+            ("seedance-2.5-cn", "2k", False),
+            ("seedance-2.5-cn", "2k", True),
+            ("seedance-2.5-flash", "480p", True),
+            ("seedance-2.5-flash", "1080p", False),
+            ("seedance-2.5-flash", "1080p", True),
+            ("seedance-2.5-flash", "2k", False),
+            ("seedance-2.5-flash", "2k", True),
+            ("seedance-2.5-flash", "4k", False),
+            ("seedance-2.5-flash", "4k", True),
+            ("seedance-2.5-flash-cn", "1080p", False),
+            ("seedance-2.5-flash-cn", "1080p", True),
+            ("seedance-2.5-flash-cn", "2k", False),
+            ("seedance-2.5-flash-cn", "2k", True),
+            ("seedance-2.5-flash-cn", "4k", False),
+            ("seedance-2.5-flash-cn", "4k", True),
+        ]
+        self.assertEqual(len(disabled_cases), 38)
+        for model_id, res, has_vid in disabled_cases:
+            with self.subTest(disabled=(model_id, res, has_vid)):
+                with self.assertRaises(ModelPopError):
+                    build_video_payload(
+                        model_id=model_id,
+                        prompt="test clip",
+                        resolution=res,
+                        reference_video_urls=["https://cdn.example.com/v1.mp4"] if has_vid else None,
+                    )
+
+        # Explicitly verify 480p·none on seedance-2.5-flash is ALLOWED (never over-blocked!)
+        ok_flash = build_video_payload(
+            model_id="seedance-2.5-flash",
+            prompt="test clip",
+            resolution="480p",
+        )
+        self.assertEqual(ok_flash["resolution"], "480p")
+
+        # Verify manifest.yaml version matches USER_AGENT in _client.py
+        from tools._client import USER_AGENT
+        manifest_text = (Path(__file__).resolve().parents[1] / "manifest.yaml").read_text(encoding="utf-8")
+        self.assertIn(f"version: {USER_AGENT.split('/')[-1]}", manifest_text)
+
     def test_parse_strict_int_handles_float_strings(self) -> None:
         self.assertEqual(parse_strict_int(5, "duration"), 5)
         self.assertEqual(parse_strict_int(5.0, "duration"), 5)
