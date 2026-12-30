@@ -29,8 +29,8 @@ parameters:
       en_US: Model
       zh_Hans: 模型
     human_description:
-      en_US: Populated live from modelpop.dev/api/pricing (for example nano-banana-3, gpt-image-2.6-flare, Seedream5.5, midjourney-imagine-v8.2).
-      zh_Hans: 从 modelpop.dev/api/pricing 实时拉取（如 nano-banana-3、gpt-image-2.6-flare、Seedream5.5、midjourney-imagine-v8.2）。
+      en_US: Populated live from modelpop.dev/api/pricing (for example nano-banana-3, gpt-image-2.6-flare, Seedream5.5, midjourney-imagine-v9, midjourney-imagine-v8.2).
+      zh_Hans: 从 modelpop.dev/api/pricing 实时拉取（如 nano-banana-3、gpt-image-2.6-flare、Seedream5.5、midjourney-imagine-v9、midjourney-imagine-v8.2）。
     llm_description: Exact ModelPop AI image model ID (default nano-banana-3 or gpt-image-2.6-flare if unspecified).
   - name: reference_images
     type: files
@@ -102,8 +102,8 @@ parameters:
       en_US: Resolution
       zh_Hans: 分辨率
     human_description:
-      en_US: Optional clarity tier (Seedream 5.5 supports 1K, 1.5K, and 2K; Nano Banana 3 supports 1K, 2K, and 4K).
-      zh_Hans: 可选清晰度档位（Seedream 5.5 支持 1K/1.5K/2K；Nano Banana 3 支持 1K/2K/4K）。
+      en_US: Optional clarity tier (Midjourney V9 supports 1K and 2K --hd; Seedream 5.5 supports 1K, 1.5K, and 2K; Nano Banana 3 supports 1K, 2K, and 4K).
+      zh_Hans: 可选清晰度档位（Midjourney V9 支持 1K 与 2K --hd；Seedream 5.5 支持 1K/1.5K/2K；Nano Banana 3 支持 1K/2K/4K）。
     options:
       - value: auto
         label:

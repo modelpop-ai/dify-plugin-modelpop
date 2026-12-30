@@ -15,7 +15,7 @@ from urllib.parse import quote, urljoin, urlparse
 import requests
 
 BASE_URL = "https://modelpop.dev"
-USER_AGENT = "dify-plugin-modelpop/0.1.1"
+USER_AGENT = "dify-plugin-modelpop/0.1.2"
 MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB safe cap for Dify blob / edit uploads
 MAX_REF_IMAGES = 10
 RETRYABLE_STATUSES = {429, 502, 503, 504}
@@ -23,8 +23,10 @@ TERMINAL_OK = {"completed", "succeeded", "success", "done", "finished"}
 TERMINAL_FAIL = {"failed", "error", "canceled", "cancelled", "rejected"}
 
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,180}$")
-MJ_AR_FLAG_RE = re.compile(r"(?i)(?:^|\s)--(?:ar|aspect)\b")
-MJ_HD_FLAG_RE = re.compile(r"(?i)(?:^|\s)--hd\b")
+MJ_AR_FLAG_RE = re.compile(r"(?i)(?:^|[\s,;])--(?:ar|aspect)(?:=[^\s,;]+)?(?:$|[\s,;])")
+MJ_HD_FLAG_RE = re.compile(r"(?i)(?:^|[\s,;])--hd(?:=[^\s,;]+)?(?:$|[\s,;])")
+MJ_4K_FLAG_RE = re.compile(r"(?i)(?:^|[\s,;])--(?:4k|uhd)(?:=[^\s,;]+)?(?:$|[\s,;])")
+MJ_SIZE_DIMS_RE = re.compile(r"^\s*(\d{3,5})\s*[xX*×]\s*(\d{3,5})\s*$")
 MJ_V7_FORBIDDEN = (
     ("--hd", re.compile(r"(?i)(?:^|\s)--hd(?:\s|$)")),
     ("--cref", re.compile(r"(?i)(?:^|\s)--cref(?:\s|$)")),
@@ -67,6 +69,7 @@ FALLBACK_IMAGE_MODELS = [
     "gpt-image-2.6-sunburst",
     "Seedream5.5",
     "nano-banana-pro",
+    "midjourney-imagine-v9",
     "midjourney-imagine-v8.2",
     "midjourney-imagine-v7",
     "midjourney-imagine",
@@ -1232,13 +1235,33 @@ class ModelPopClient:
             if bad:
                 raise ModelPopError(
                     f"midjourney-imagine-v7 does not support {', '.join(bad)} (rejected before execution). "
-                    "Remove unsupported flags or switch to midjourney-imagine-v8.2."
+                    "Remove unsupported flags or switch to midjourney-imagine-v9 or midjourney-imagine-v8.2."
+                )
+
+        if low == "midjourney-imagine-v9":
+            if n != 1:
+                raise ModelPopError(
+                    "midjourney-imagine-v9 returns 1 standalone artwork per call; n must be 1 (rejected at $0)."
+                )
+            bad_4k = (
+                res.upper() == "4K"
+                or MJ_4K_FLAG_RE.search(clean_prompt) is not None
+                or "4k" in clean_size.lower()
+                or "uhd" in clean_size.lower()
+            )
+            if not bad_4k and clean_size:
+                m_dim = MJ_SIZE_DIMS_RE.match(clean_size)
+                if m_dim and max(int(m_dim.group(1)), int(m_dim.group(2))) > 2560:
+                    bad_4k = True
+            if bad_4k:
+                raise ModelPopError(
+                    "midjourney-imagine-v9 supports 1K (default) and native 2K (--hd) only; 4K is not supported (rejected at $0)."
                 )
 
         if is_async_mj and total_refs > 0:
             raise ModelPopError(
                 f"Async {clean_model} (/generations) does not support reference images. "
-                "Use midjourney-imagine-v8.2 for reference images."
+                "Use midjourney-imagine-v9 or midjourney-imagine-v8.2 for reference images."
             )
         if (is_sync_mj or is_seedream) and uploaded_files:
             raise ModelPopError(
