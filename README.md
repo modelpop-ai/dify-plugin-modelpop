@@ -11,7 +11,7 @@ Generate and edit frontier AI images and audio-synchronized videos directly insi
 | Tool | Description |
 | :--- | :--- |
 | **List Models (`list_models`)** | Reads live enabled models and model endpoints from `GET https://modelpop.dev/api/pricing` (no API key required). |
-| **Generate Image (`generate_image`)** | Generates or edits images across live image models (`nano-banana-3`, `gpt-image-2.6-flare`, `gpt-image-2.6-sunburst`, `Seedream5.5`, `midjourney-imagine-v8.2`, `midjourney-imagine-v7`, `midjourney-imagine`, and newly added models). Supports multi-image editing and automatic `Idempotency-Key` headers. |
+| **Generate Image (`generate_image`)** | Generates or edits images across live image models (`nano-banana-3`, `gpt-image-2.6-flare`, `gpt-image-2.6-sunburst`, `Seedream5.5`, `midjourney-imagine-v9`, `midjourney-imagine-v8.2`, `midjourney-imagine-v7`, `midjourney-imagine`, and newly added models). Supports multi-image editing and automatic `Idempotency-Key` headers. |
 | **Generate Video (`generate_video`)** | Submits asynchronous video generation via `POST /v1/videos` across live video models (`muse-video-2`, `seedance-2.6`, `seedance-2.6-flash`, `kling-4.5-preview`, `magi-2`, `happywan`, `MiniMax-H3`, `MiniMax-H3-Max`, `seedance-2.5`, `wan3.0-video`, `grok-imagine-video-1.5`, and newly added models). Supports first/last frame, multi-image/video/audio references, native audio toggle, `Idempotency-Key` retry safety, and optional synchronous wait with clean `task_id` handoff. |
 | **Get Generation Task (`get_task`)** | Checks status or polls a running async video (`/v1/videos/{task_id}`) or Midjourney (`/generations/{task_id}`) job and returns final media URLs. |
 
