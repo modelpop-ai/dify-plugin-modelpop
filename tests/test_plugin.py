@@ -293,6 +293,55 @@ class TestSecurityAndRetries(unittest.TestCase):
                 resolve_dns=False,
             )
 
+    @patch("tools._client.requests.request")
+    def test_midjourney_v9_sync_hd_and_4k_n_guards(self, mock_req: MagicMock) -> None:
+        mock_req.return_value = _mock_response(200, {"data": [{"url": "https://modelpop.dev/v1/media/v9.png"}]})
+        client = ModelPopClient("sk-test-v9")
+
+        # 1K default with --thinking passes through cleanly (no --hd appended)
+        res1k = client.generate_image(
+            model_id="midjourney-imagine-v9",
+            prompt="sunlit pavilion --thinking",
+            resolution="1K",
+            aspect_ratio="16:9",
+        )
+        self.assertEqual(res1k.state, "completed")
+        sent1k = mock_req.call_args.kwargs["json"]
+        self.assertEqual(sent1k["model"], "midjourney-imagine-v9")
+        self.assertEqual(sent1k["prompt"], "sunlit pavilion --thinking --ar 16:9")
+        self.assertEqual(mock_req.call_args.kwargs["timeout"], 300.0)
+
+        # 2K resolution without --hd appends --hd automatically
+        client.generate_image(
+            model_id="midjourney-imagine-v9",
+            prompt="sunlit pavilion",
+            resolution="2K",
+        )
+        self.assertEqual(mock_req.call_args.kwargs["json"]["prompt"], "sunlit pavilion --hd")
+
+        # 2K resolution with existing --hd=true does NOT duplicate --hd
+        client.generate_image(
+            model_id="midjourney-imagine-v9",
+            prompt="sunlit pavilion --hd=true",
+            resolution="2K",
+            reference_image_urls=["https://8.8.8.8/ref.png"],
+            resolve_dns=False,
+        )
+        sent2k = mock_req.call_args.kwargs["json"]
+        self.assertEqual(sent2k["prompt"], "sunlit pavilion --hd=true")
+        self.assertEqual(sent2k["image"], "https://8.8.8.8/ref.png")
+
+        # Pre-flight $0 guards reject 4K, --4k, >2560px size, n>1, and >1 ref image
+        for bad_kwargs in (
+            {"prompt": "cat", "resolution": "4K"},
+            {"prompt": "cat --4k", "resolution": "1K"},
+            {"prompt": "cat", "size": "4096x4096"},
+            {"prompt": "cat", "n": 2},
+            {"prompt": "cat", "reference_image_urls": ["https://8.8.8.8/1.png", "https://8.8.8.8/2.png"], "resolve_dns": False},
+        ):
+            with self.assertRaises(ModelPopError):
+                client.generate_image(model_id="midjourney-imagine-v9", **bad_kwargs)
+
     def test_pricing_formatter_and_english_description(self) -> None:
         self.assertEqual(
             extract_english_description('{"en": "Meta Muse Video 2.0", "zh-CN": "元宇宙"}'),
