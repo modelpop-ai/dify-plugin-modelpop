@@ -1340,8 +1340,8 @@ class ModelPopClient:
             hd_present, hd_active = _inspect_mj_flag(clean_prompt, ("hd",))
             if res.upper() == "1K" and (size_max_side >= 1800 or hd_active):
                 raise ModelPopError(f"{clean_model} has conflicting resolution (1K) and 2K/--hd parameters.")
-            if res.upper() == "2K" and hd_present and not hd_active:
-                raise ModelPopError(f"{clean_model} has conflicting resolution (2K) and disabled --hd flag.")
+            if (res.upper() == "2K" or (1800 <= size_max_side < 3200)) and hd_present and not hd_active:
+                raise ModelPopError(f"{clean_model} has conflicting resolution/size (2K) and disabled --hd flag.")
 
         if is_async_mj and total_refs > 0:
             raise ModelPopError(
@@ -1353,7 +1353,7 @@ class ModelPopClient:
                 f"{clean_model} requires public https:// reference_image_urls rather than raw uploaded file blobs."
             )
         if is_sync_mj:
-            max_mj_refs = 1 if low == "midjourney-imagine-v7" else 4
+            max_mj_refs = 4
             if len(refs) > max_mj_refs:
                 raise ModelPopError(f"{clean_model} supports at most {max_mj_refs} reference image URL(s).")
         if is_seedream and n != 1:
