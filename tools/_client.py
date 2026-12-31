@@ -15,7 +15,7 @@ from urllib.parse import quote, urljoin, urlparse
 import requests
 
 BASE_URL = "https://modelpop.dev"
-USER_AGENT = "dify-plugin-modelpop/0.1.3"
+USER_AGENT = "dify-plugin-modelpop/0.1.4"
 MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB safe cap for Dify blob / edit uploads
 MAX_REF_IMAGES = 10
 RETRYABLE_STATUSES = {429, 502, 503, 504}
@@ -24,14 +24,7 @@ TERMINAL_FAIL = {"failed", "error", "canceled", "cancelled", "rejected"}
 
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,180}$")
 MJ_AR_FLAG_RE = re.compile(r"(?i)(?:^|[\s,;])--(?:ar|aspect)(?:=[^\s,;]+)?(?:$|[\s,;])")
-MJ_HD_FLAG_RE = re.compile(r"(?i)(?:^|[\s,;])--hd(?:=[^\s,;]+)?(?:$|[\s,;])")
-MJ_4K_FLAG_RE = re.compile(r"(?i)(?:^|[\s,;])--(?:4k|uhd)(?:=[^\s,;]+)?(?:$|[\s,;])")
 MJ_SIZE_DIMS_RE = re.compile(r"^\s*(\d{3,5})\s*[xX*×]\s*(\d{3,5})\s*$")
-MJ_V7_FORBIDDEN = (
-    ("--hd", re.compile(r"(?i)(?:^|\s)--hd(?:\s|$)")),
-    ("--cref", re.compile(r"(?i)(?:^|\s)--cref(?:\s|$)")),
-    ("--stop", re.compile(r"(?i)(?:^|\s)--stop(?:\s|$)")),
-)
 
 SEEDREAM_SIZES: dict[str, dict[str, str]] = {
     "1K": {
@@ -1333,9 +1326,10 @@ class ModelPopClient:
                 bad.append("--hd")
             if _has_active_mj_flag(clean_prompt, ("4k", "uhd")):
                 bad.append("--4k")
-            for flag, pat in MJ_V7_FORBIDDEN:
-                if flag != "--hd" and pat.search(clean_prompt):
-                    bad.append(flag)
+            if _inspect_mj_flag(clean_prompt, ("cref",))[0]:
+                bad.append("--cref")
+            if _inspect_mj_flag(clean_prompt, ("stop",))[0]:
+                bad.append("--stop")
             if res.upper() in ("2K", "4K") and "--hd" not in bad:
                 bad.append(f"--hd (resolution={res.upper()})")
             if size_max_side >= 1800 and "--hd" not in bad:
