@@ -390,13 +390,25 @@ class TestSecurityAndRetries(unittest.TestCase):
         self.assertEqual(sent2k["prompt"], "sunlit pavilion --hd=true")
         self.assertEqual(sent2k["image"], "https://8.8.8.8/ref.png")
 
-        # Pre-flight $0 guards reject 4K, --4k, >2560px size, n>1, and >1 ref image
+        # n=4 and up to 4 reference URLs are allowed on midjourney-imagine-v9
+        client.generate_image(
+            model_id="midjourney-imagine-v9",
+            prompt="sunlit pavilion",
+            n=4,
+            reference_image_urls=["https://8.8.8.8/1.png", "https://8.8.8.8/2.png"],
+            resolve_dns=False,
+        )
+        sent_multi = mock_req.call_args.kwargs["json"]
+        self.assertEqual(sent_multi["images"], ["https://8.8.8.8/1.png", "https://8.8.8.8/2.png"])
+
+        # Pre-flight $0 guards reject 4K, --4k, >2560px size, invalid n (2/3), and >4 ref images
         for bad_kwargs in (
             {"prompt": "cat", "resolution": "4K"},
             {"prompt": "cat --4k", "resolution": "1K"},
             {"prompt": "cat", "size": "4096x4096"},
             {"prompt": "cat", "n": 2},
-            {"prompt": "cat", "reference_image_urls": ["https://8.8.8.8/1.png", "https://8.8.8.8/2.png"], "resolve_dns": False},
+            {"prompt": "cat", "n": 3},
+            {"prompt": "cat", "reference_image_urls": [f"https://8.8.8.8/{i}.png" for i in range(5)], "resolve_dns": False},
         ):
             with self.assertRaises(ModelPopError):
                 client.generate_image(model_id="midjourney-imagine-v9", **bad_kwargs)
