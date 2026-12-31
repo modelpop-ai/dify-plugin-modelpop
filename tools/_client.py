@@ -1296,8 +1296,31 @@ class ModelPopClient:
         def _has_active_mj_flag(text: str, names: tuple[str, ...]) -> bool:
             return _inspect_mj_flag(text, names)[1]
 
+        def _infer_mj_ar(w: int, h: int) -> str:
+            if w <= 0 or h <= 0 or w == h:
+                return ""
+            ratio = w / h
+            for label, target in (
+                ("16:9", 16 / 9),
+                ("9:16", 9 / 16),
+                ("21:9", 21 / 9),
+                ("9:21", 9 / 21),
+                ("3:2", 3 / 2),
+                ("2:3", 2 / 3),
+                ("4:3", 4 / 3),
+                ("3:4", 3 / 4),
+                ("5:4", 5 / 4),
+                ("4:5", 4 / 5),
+            ):
+                if abs(ratio - target) / target <= 0.025:
+                    return label
+            g = math.gcd(w, h) or 1
+            return f"{w // g}:{h // g}"
+
         m_dim = MJ_SIZE_DIMS_RE.match(clean_size) if clean_size else None
-        size_max_side = max(int(m_dim.group(1)), int(m_dim.group(2))) if m_dim else 0
+        size_w = int(m_dim.group(1)) if m_dim else 0
+        size_h = int(m_dim.group(2)) if m_dim else 0
+        size_max_side = max(size_w, size_h)
 
         if is_sync_mj and n not in (1, 4):
             raise ModelPopError(
@@ -1323,7 +1346,7 @@ class ModelPopClient:
                     "Remove unsupported flags or switch to midjourney-imagine-v9 or midjourney-imagine-v8.2."
                 )
 
-        if low == "midjourney-imagine-v9":
+        if low in ("midjourney-imagine-v9", "midjourney-imagine-v8.2"):
             bad_4k = (
                 res.upper() == "4K"
                 or _has_active_mj_flag(clean_prompt, ("4k", "uhd"))
@@ -1333,10 +1356,8 @@ class ModelPopClient:
             )
             if bad_4k:
                 raise ModelPopError(
-                    "midjourney-imagine-v9 supports 1K (default) and native 2K (--hd) only; 4K (>=3200px) is not supported (rejected at $0)."
+                    f"{clean_model} supports 1K (default) and native 2K (--hd) only; 4K (>=3200px) is not supported (rejected at $0)."
                 )
-
-        if low in ("midjourney-imagine-v9", "midjourney-imagine-v8.2"):
             hd_present, hd_active = _inspect_mj_flag(clean_prompt, ("hd",))
             if res.upper() == "1K" and (size_max_side >= 1800 or hd_active):
                 raise ModelPopError(f"{clean_model} has conflicting resolution (1K) and 2K/--hd parameters.")
@@ -1426,8 +1447,9 @@ class ModelPopClient:
 
         effective_prompt = clean_prompt
         if is_mj:
-            if ar and not MJ_AR_FLAG_RE.search(effective_prompt):
-                effective_prompt += f" --ar {ar}"
+            eff_ar = ar or _infer_mj_ar(size_w, size_h)
+            if eff_ar and not MJ_AR_FLAG_RE.search(effective_prompt):
+                effective_prompt += f" --ar {eff_ar}"
             if (
                 is_sync_mj
                 and low != "midjourney-imagine-v7"
