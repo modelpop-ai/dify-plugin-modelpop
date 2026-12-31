@@ -340,8 +340,9 @@ class TestSecurityAndRetries(unittest.TestCase):
 
     def test_midjourney_v7_and_async_guards(self) -> None:
         client = ModelPopClient("sk-test")
-        with self.assertRaises(ModelPopError):
-            client.generate_image(model_id="midjourney-imagine-v7", prompt="cat --hd")
+        for bad_prompt in ("cat --hd", "cat --cref=https://8.8.8.8/ref.png", "cat --stop=80", "cat --stop, 80"):
+            with self.assertRaises(ModelPopError):
+                client.generate_image(model_id="midjourney-imagine-v7", prompt=bad_prompt)
         with self.assertRaises(ModelPopError):
             client.generate_image(model_id="midjourney-imagine-v7", prompt="cat", resolution="2K")
         with self.assertRaises(ModelPopError):
