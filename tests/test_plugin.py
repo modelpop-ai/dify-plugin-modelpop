@@ -80,6 +80,23 @@ class TestWireContracts(unittest.TestCase):
                 prompt="test",
                 last_frame_url="https://cdn.example.com/b.png",
             )
+        with self.assertRaises(ModelPopError):
+            build_video_payload(model_id="muse-video-2", prompt="test", aspect_ratio="9:21")
+        with self.assertRaises(ModelPopError):
+            build_video_payload(
+                model_id="muse-video-2",
+                prompt="test",
+                first_frame_url="https://cdn.example.com/a.png",
+                last_frame_url="https://cdn.example.com/b.png",
+                generate_audio=False,
+            )
+        flf_auto = build_video_payload(
+            model_id="muse-video-2",
+            prompt="test",
+            first_frame_url="https://cdn.example.com/a.png",
+            last_frame_url="https://cdn.example.com/b.png",
+        )
+        self.assertTrue(flf_auto["generate_audio"])
 
     def test_seedance_26_and_flash_contracts(self) -> None:
         body = build_video_payload(
@@ -131,16 +148,53 @@ class TestWireContracts(unittest.TestCase):
         hw = build_video_payload(
             model_id="happywan",
             prompt="Anime wind",
-            duration=-1,
+            duration=5,
             resolution="720p",
             aspect_ratio="9:16",
             generate_audio=False,
             first_frame_url="https://cdn.example.com/f.png",
+            reference_image_urls=["https://cdn.example.com/f.png"],
         )
-        self.assertEqual(hw["duration"], -1)
+        self.assertEqual(hw["duration"], 5)
         self.assertEqual(hw["resolution"], "720P")
         self.assertEqual(hw["ratio"], "9:16")
         self.assertFalse(hw["audio"])
+        self.assertNotIn("reference_images", hw)
+
+        for bad_dur in (-1, 0, 2, 3, 46):
+            with self.assertRaises(ModelPopError):
+                build_video_payload(model_id="happywan", prompt="bad", duration=bad_dur)
+        with self.assertRaises(ModelPopError):
+            build_video_payload(
+                model_id="happywan",
+                prompt="mix different ref",
+                duration=5,
+                first_frame_url="https://cdn.example.com/f.png",
+                reference_image_urls=["https://cdn.example.com/other.png"],
+            )
+
+        # Seedance mutual exclusion (no duplicate input_reference + metadata.content) & >=4s lower bound
+        sd_flf = build_video_payload(
+            model_id="seedance-2.5",
+            prompt="transition",
+            duration=-1,
+            first_frame_url="https://cdn.example.com/a.png",
+            last_frame_url="https://cdn.example.com/b.png",
+        )
+        self.assertNotIn("input_reference", sd_flf)
+        self.assertNotIn("images", sd_flf)
+        self.assertEqual(len(sd_flf["metadata"]["content"]), 2)
+        sd_multi = build_video_payload(
+            model_id="seedance-2.5",
+            prompt="multi",
+            duration=5,
+            reference_image_urls=["https://cdn.example.com/1.png", "https://cdn.example.com/2.png"],
+        )
+        self.assertNotIn("input_reference", sd_multi)
+        self.assertEqual(sd_multi["images"], ["https://cdn.example.com/1.png", "https://cdn.example.com/2.png"])
+        for bad_sd_dur in (0, 1, 2, 3, 31):
+            with self.assertRaises(ModelPopError):
+                build_video_payload(model_id="seedance-2.5", prompt="bad", duration=bad_sd_dur)
 
         with self.assertRaises(ModelPopError):
             build_video_payload(
@@ -148,9 +202,14 @@ class TestWireContracts(unittest.TestCase):
                 prompt="test",
                 reference_video_urls=["https://cdn.example.com/v.mp4"],
             )
+        for bad_h3_dur in (-1, 0, 1, 2, 3, 16):
+            with self.assertRaises(ModelPopError):
+                build_video_payload(model_id="MiniMax-H3", prompt="bad", duration=bad_h3_dur)
         mm_max = build_video_payload(
             model_id="MiniMax-H3-Max",
             prompt="test",
+            duration=30,
+            resolution="4K",
             reference_video_urls=["https://cdn.example.com/v.mp4"],
         )
         self.assertEqual(mm_max["metadata"]["content"][0]["type"], "video_url")
