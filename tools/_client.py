@@ -1289,9 +1289,9 @@ class ModelPopClient:
                 )
 
         if low == "midjourney-imagine-v9":
-            if n != 1:
+            if n not in (1, 4):
                 raise ModelPopError(
-                    "midjourney-imagine-v9 returns 1 standalone artwork per call; n must be 1 (rejected at $0)."
+                    "midjourney-imagine-v9 returns 4 standalone PNGs per call; omit n or set n=1 / n=4 (rejected at $0)."
                 )
             bad_4k = (
                 res.upper() == "4K"
@@ -1317,8 +1317,10 @@ class ModelPopClient:
             raise ModelPopError(
                 f"{clean_model} requires public https:// reference_image_urls rather than raw uploaded file blobs."
             )
-        if is_sync_mj and len(refs) > 1:
-            raise ModelPopError(f"{clean_model} supports at most 1 reference image URL.")
+        if is_sync_mj:
+            max_mj_refs = 1 if low == "midjourney-imagine-v7" else 4
+            if len(refs) > max_mj_refs:
+                raise ModelPopError(f"{clean_model} supports at most {max_mj_refs} reference image URL(s).")
         if is_seedream and n != 1:
             raise ModelPopError(f"{clean_model} requires n=1.")
 
@@ -1409,6 +1411,8 @@ class ModelPopClient:
         elif is_sync_mj:
             if len(refs) == 1:
                 body["image"] = validate_public_https_url(refs[0], resolve_dns=resolve_dns)
+            elif len(refs) > 1:
+                body["images"] = [validate_public_https_url(u, resolve_dns=resolve_dns) for u in refs]
         else:
             body["n"] = max(1, min(4, n))
             if clean_size:
