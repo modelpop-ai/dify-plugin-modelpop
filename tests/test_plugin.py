@@ -390,28 +390,37 @@ class TestSecurityAndRetries(unittest.TestCase):
         self.assertEqual(sent2k["prompt"], "sunlit pavilion --hd=true")
         self.assertEqual(sent2k["image"], "https://8.8.8.8/ref.png")
 
-        # n=4 and up to 4 reference URLs are allowed on midjourney-imagine-v9
+        # n=4, 16:9 2K (2752x1536), --4k=false, --hd=false -> appends --hd, and up to 4 reference URLs are allowed
         client.generate_image(
             model_id="midjourney-imagine-v9",
-            prompt="sunlit pavilion",
+            prompt="sunlit pavilion --4k=false --hd=false",
+            size="2752x1536",
             n=4,
             reference_image_urls=["https://8.8.8.8/1.png", "https://8.8.8.8/2.png"],
             resolve_dns=False,
         )
         sent_multi = mock_req.call_args.kwargs["json"]
         self.assertEqual(sent_multi["images"], ["https://8.8.8.8/1.png", "https://8.8.8.8/2.png"])
+        self.assertTrue(sent_multi["prompt"].endswith("--hd"))
 
-        # Pre-flight $0 guards reject 4K, --4k, >2560px size, invalid n (2/3), and >4 ref images
+        # Pre-flight $0 guards reject 4K, --4k, >=3200px size, invalid n (2/3), and >4 ref images
         for bad_kwargs in (
             {"prompt": "cat", "resolution": "4K"},
-            {"prompt": "cat --4k", "resolution": "1K"},
+            {"prompt": "cat --4k=false --4k", "resolution": "1K"},
+            {"prompt": "cat", "size": "3200x1800"},
             {"prompt": "cat", "size": "4096x4096"},
+            {"prompt": "cat --hd", "resolution": "1K"},
+            {"prompt": "cat --hd=false", "resolution": "2K"},
             {"prompt": "cat", "n": 2},
             {"prompt": "cat", "n": 3},
             {"prompt": "cat", "reference_image_urls": [f"https://8.8.8.8/{i}.png" for i in range(5)], "resolve_dns": False},
         ):
             with self.assertRaises(ModelPopError):
                 client.generate_image(model_id="midjourney-imagine-v9", **bad_kwargs)
+        with self.assertRaises(ModelPopError):
+            client.generate_image(model_id="midjourney-imagine-v7", prompt="cat", size="2048x2048")
+        with self.assertRaises(ModelPopError):
+            client.generate_image(model_id="midjourney-imagine-v8.2", prompt="cat", n=2)
 
     def test_pricing_formatter_and_english_description(self) -> None:
         self.assertEqual(
