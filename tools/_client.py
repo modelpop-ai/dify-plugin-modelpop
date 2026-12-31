@@ -15,7 +15,7 @@ from urllib.parse import quote, urljoin, urlparse
 import requests
 
 BASE_URL = "https://modelpop.dev"
-USER_AGENT = "dify-plugin-modelpop/0.1.2"
+USER_AGENT = "dify-plugin-modelpop/0.1.3"
 MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB safe cap for Dify blob / edit uploads
 MAX_REF_IMAGES = 10
 RETRYABLE_STATUSES = {429, 502, 503, 504}
@@ -756,19 +756,30 @@ def build_video_payload(
 
     if "muse-video-2" in low:
         if duration is not None:
-            if duration < 4 or duration > 30:
+            if isinstance(duration, bool) or not isinstance(duration, int) or duration < 4 or duration > 30:
                 raise ModelPopError("muse-video-2 requires an integer duration between 4 and 30 seconds.")
             body["duration"] = duration
             body["seconds"] = str(duration)
         if res and res.upper() != "720P":
             raise ModelPopError("muse-video-2 supports 720P resolution only.")
+        if ratio and ratio.lower() != "adaptive":
+            if ratio not in {"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}:
+                raise ModelPopError(
+                    f"muse-video-2 supports aspect ratios 16:9, 9:16, 1:1, 4:3, 3:4, or 21:9 (got {ratio!r}; 9:21 is not supported)."
+                )
         body["resolution"] = "720P"
-        if ratio:
+        if ratio and ratio.lower() != "adaptive":
             body["aspect_ratio"] = ratio
-        if generate_audio is not None:
-            body["generate_audio"] = generate_audio
         if last_url and not img_url:
             raise ModelPopError("muse-video-2 requires first_frame_url when last_frame_url is set.")
+        if last_url and generate_audio is False:
+            raise ModelPopError(
+                "muse-video-2 requires generate_audio=true when last_frame_url is set (silent first+last frame is not supported)."
+            )
+        if generate_audio is not None:
+            body["generate_audio"] = generate_audio
+        elif last_url:
+            body["generate_audio"] = True
         if len(refs) > 20:
             raise ModelPopError("muse-video-2 supports at most 20 reference images.")
         if len(vids) > 5:
@@ -822,13 +833,31 @@ def build_video_payload(
         return body
 
     if "happywan" in low:
-        if (img_url or last_url) and (vids or audios):
-            raise ModelPopError("happywan cannot mix first/last frame with reference videos or audios.")
-        if duration is not None and duration != 0:
+        if duration is not None:
+            if isinstance(duration, bool) or not isinstance(duration, int) or duration < 4 or duration > 45:
+                raise ModelPopError("happywan requires an integer duration between 4 and 45 seconds.")
             body["duration"] = duration
             body["seconds"] = str(duration)
         if res:
-            body["resolution"] = res.upper()
+            norm_res = res.upper()
+            if norm_res not in {"480P", "720P", "1080P"}:
+                raise ModelPopError(f"happywan supports 480P, 720P, or 1080P resolution only (got {res!r}).")
+            body["resolution"] = norm_res
+        if last_url and not img_url:
+            raise ModelPopError("happywan requires first_frame_url whenever last_frame_url is set.")
+        unique_refs = parse_url_list(refs)
+        frame_urls = {u for u in (img_url, last_url) if u}
+        if frame_urls:
+            if vids or audios:
+                raise ModelPopError("happywan cannot mix first/last frame with reference videos or audios.")
+            extra_refs = [u for u in unique_refs if u not in frame_urls]
+            if extra_refs:
+                raise ModelPopError(
+                    "happywan cannot mix first/last frame with different reference image URLs. "
+                    "Use either first/last frames OR reference_image_urls."
+                )
+        elif len(unique_refs) > 50:
+            raise ModelPopError("happywan supports at most 50 reference images.")
         if ratio:
             body["ratio"] = ratio
         if generate_audio is not None:
@@ -837,24 +866,32 @@ def build_video_payload(
             body["first_frame"] = img_url
         if last_url:
             body["last_frame"] = last_url
-        if refs:
-            body["reference_images"] = refs
-        if vids:
-            body["videos"] = vids
-        if audios:
-            body["audios"] = audios
+        if not frame_urls:
+            if unique_refs:
+                body["reference_images"] = unique_refs
+            if vids:
+                body["videos"] = vids
+            if audios:
+                body["audios"] = audios
         return body
 
-    if "seedance" in low or "artsdance" in low:
+    if "seedance" in low:
+        max_dur = 12 if ("1.5" in low or "1.0" in low) else (15 if "2.0" in low else 30)
+        if duration is not None:
+            if isinstance(duration, bool) or not isinstance(duration, int) or (duration != -1 and (duration < 4 or duration > max_dur)):
+                raise ModelPopError(
+                    f"{clean_model} requires an integer duration between 4 and {max_dur} seconds (or -1 for auto)."
+                )
+            body["duration"] = duration
+            body["seconds"] = str(duration)
+        if last_url and not img_url:
+            raise ModelPopError(f"{clean_model} requires first_frame_url whenever last_frame_url is set.")
         if last_url and (vids or audios):
             raise ModelPopError(f"{clean_model} does not allow mixing first/last frame with reference videos/audios.")
         if len(vids) > 3:
             raise ModelPopError(f"{clean_model} supports at most 3 reference videos.")
         if len(audios) > 3:
             raise ModelPopError(f"{clean_model} supports at most 3 reference audios.")
-        if duration is not None and (duration > 0 or duration == -1):
-            body["duration"] = duration
-            body["seconds"] = str(duration)
         meta: dict[str, Any] = {}
         if res:
             body["resolution"] = res.lower()
@@ -865,19 +902,23 @@ def build_video_payload(
         if generate_audio is not None:
             body["generate_audio"] = generate_audio
             meta["generate_audio"] = generate_audio
+        # Never send input_reference alongside metadata.content or multi-image arrays.
         if last_url:
-            content: list[dict[str, Any]] = []
-            if img_url:
-                body["input_reference"] = img_url
-                content.append({"type": "image_url", "image_url": {"url": img_url}, "role": "first_frame"})
-            content.append({"type": "image_url", "image_url": {"url": last_url}, "role": "last_frame"})
-            for u in refs:
-                content.append({"type": "image_url", "image_url": {"url": u}, "role": "reference_image"})
+            content: list[dict[str, Any]] = [
+                {"type": "image_url", "image_url": {"url": img_url}, "role": "first_frame"},
+                {"type": "image_url", "image_url": {"url": last_url}, "role": "last_frame"},
+            ]
+            frame_urls = {img_url, last_url}
+            for u in parse_url_list(refs):
+                if u not in frame_urls:
+                    content.append({"type": "image_url", "image_url": {"url": u}, "role": "reference_image"})
             meta["content"] = content
         elif img_url or refs:
             all_imgs = parse_url_list([img_url, *refs])
-            if all_imgs:
+            if len(all_imgs) == 1:
                 body["input_reference"] = all_imgs[0]
+                body["images"] = all_imgs
+            elif len(all_imgs) > 1:
                 body["images"] = all_imgs
         if vids:
             body["videos"] = vids
@@ -890,14 +931,23 @@ def build_video_payload(
         return body
 
     if "minimax-h3" in low:
-        if low != "minimax-h3-max" and vids:
+        is_h3_max = "h3-max" in low or "h3_max" in low
+        max_dur = 30 if is_h3_max else 15
+        if not is_h3_max and vids:
             raise ModelPopError("MiniMax-H3 does not support reference video_urls (use MiniMax-H3-Max).")
-        if duration is not None and duration > 0:
+        if duration is not None:
+            if isinstance(duration, bool) or not isinstance(duration, int) or duration < 4 or duration > max_dur:
+                raise ModelPopError(f"{clean_model} requires an integer duration between 4 and {max_dur} seconds.")
             body["duration"] = duration
             body["seconds"] = str(duration)
         meta = {}
         if res:
-            body["resolution"] = res.upper()
+            norm_res = res.upper()
+            allowed_h3_res = {"768P", "1080P", "2K", "4K"} if is_h3_max else {"768P", "1080P", "2K"}
+            if norm_res not in allowed_h3_res:
+                hint = " (use MiniMax-H3-Max for 4K)" if not is_h3_max and norm_res == "4K" else ""
+                raise ModelPopError(f"{clean_model} supports {', '.join(sorted(allowed_h3_res))} only{hint} (got {res!r}).")
+            body["resolution"] = norm_res
         if ratio:
             body["ratio"] = ratio
             meta["ratio"] = ratio

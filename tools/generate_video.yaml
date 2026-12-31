@@ -42,8 +42,8 @@ parameters:
       en_US: Duration (seconds)
       zh_Hans: 时长（秒）
     human_description:
-      en_US: Optional integer clip length in seconds (4-30 for Muse 2 / Seedance 2.6 / MAGI-2; 4-45 for Kling 4.5; 2-45 for HappyWan).
-      zh_Hans: 可选整数秒数（Muse 2 / Seedance 2.6 / MAGI-2 为 4-30s；Kling 4.5 为 4-45s；HappyWan 为 2-45s）。
+      en_US: Optional integer clip length in seconds (4-30 for Muse 2 / Seedance 2.6 / MAGI-2; 4-45 for Kling 4.5 / HappyWan; 4-15 for MiniMax-H3).
+      zh_Hans: 可选整数秒数（Muse 2 / Seedance 2.6 / MAGI-2 为 4-30s；Kling 4.5 / HappyWan 为 4-45s；MiniMax-H3 为 4-15s）。
   - name: resolution
     type: string
     required: false
