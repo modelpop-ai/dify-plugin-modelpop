@@ -401,7 +401,16 @@ class TestSecurityAndRetries(unittest.TestCase):
         )
         sent_multi = mock_req.call_args.kwargs["json"]
         self.assertEqual(sent_multi["images"], ["https://8.8.8.8/1.png", "https://8.8.8.8/2.png"])
-        self.assertTrue(sent_multi["prompt"].endswith("--hd"))
+        self.assertTrue(sent_multi["prompt"].endswith("--ar 16:9 --hd"))
+
+        # V8.2 also rejects 4K / --4k / >=3200px pre-flight
+        for bad_v82 in (
+            {"prompt": "cat", "resolution": "4K"},
+            {"prompt": "cat --4k"},
+            {"prompt": "cat", "size": "3200x1800"},
+        ):
+            with self.assertRaises(ModelPopError):
+                client.generate_image(model_id="midjourney-imagine-v8.2", **bad_v82)
 
         # V7 also accepts up to 4 reference URLs
         client.generate_image(
