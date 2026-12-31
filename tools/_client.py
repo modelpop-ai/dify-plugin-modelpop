@@ -1278,10 +1278,45 @@ class ModelPopClient:
         is_seedream = "seedream" in low
         is_unified_clarity = low.startswith("gpt-image-2") or low.startswith("nano-banana")
 
+        def _inspect_mj_flag(text: str, names: tuple[str, ...]) -> tuple[bool, bool]:
+            present = False
+            active = False
+            for tok in re.split(r"[\s,;]+", text or ""):
+                tok_low = tok.lower()
+                for name in names:
+                    prefix = f"--{name}"
+                    if tok_low == prefix:
+                        present = True
+                        active = True
+                    elif tok_low.startswith(prefix + "="):
+                        present = True
+                        active = tok_low[len(prefix) + 1 :].strip() not in ("false", "0", "no", "off")
+            return present, active
+
+        def _has_active_mj_flag(text: str, names: tuple[str, ...]) -> bool:
+            return _inspect_mj_flag(text, names)[1]
+
+        m_dim = MJ_SIZE_DIMS_RE.match(clean_size) if clean_size else None
+        size_max_side = max(int(m_dim.group(1)), int(m_dim.group(2))) if m_dim else 0
+
+        if is_sync_mj and n not in (1, 4):
+            raise ModelPopError(
+                f"{clean_model} returns 4 standalone PNGs per call; omit n or set n=1 / n=4 (rejected at $0)."
+            )
+
         if low == "midjourney-imagine-v7":
-            bad = [flag for flag, pat in MJ_V7_FORBIDDEN if pat.search(clean_prompt)]
-            if res.upper() == "2K" and "--hd" not in bad:
-                bad.append("--hd (resolution=2K)")
+            bad: list[str] = []
+            if _has_active_mj_flag(clean_prompt, ("hd",)):
+                bad.append("--hd")
+            if _has_active_mj_flag(clean_prompt, ("4k", "uhd")):
+                bad.append("--4k")
+            for flag, pat in MJ_V7_FORBIDDEN:
+                if flag != "--hd" and pat.search(clean_prompt):
+                    bad.append(flag)
+            if res.upper() in ("2K", "4K") and "--hd" not in bad:
+                bad.append(f"--hd (resolution={res.upper()})")
+            if size_max_side >= 1800 and "--hd" not in bad:
+                bad.append(f"--hd (size={clean_size})")
             if bad:
                 raise ModelPopError(
                     f"midjourney-imagine-v7 does not support {', '.join(bad)} (rejected before execution). "
@@ -1289,24 +1324,24 @@ class ModelPopClient:
                 )
 
         if low == "midjourney-imagine-v9":
-            if n not in (1, 4):
-                raise ModelPopError(
-                    "midjourney-imagine-v9 returns 4 standalone PNGs per call; omit n or set n=1 / n=4 (rejected at $0)."
-                )
             bad_4k = (
                 res.upper() == "4K"
-                or MJ_4K_FLAG_RE.search(clean_prompt) is not None
+                or _has_active_mj_flag(clean_prompt, ("4k", "uhd"))
                 or "4k" in clean_size.lower()
                 or "uhd" in clean_size.lower()
+                or size_max_side >= 3200
             )
-            if not bad_4k and clean_size:
-                m_dim = MJ_SIZE_DIMS_RE.match(clean_size)
-                if m_dim and max(int(m_dim.group(1)), int(m_dim.group(2))) > 2560:
-                    bad_4k = True
             if bad_4k:
                 raise ModelPopError(
-                    "midjourney-imagine-v9 supports 1K (default) and native 2K (--hd) only; 4K is not supported (rejected at $0)."
+                    "midjourney-imagine-v9 supports 1K (default) and native 2K (--hd) only; 4K (>=3200px) is not supported (rejected at $0)."
                 )
+
+        if low in ("midjourney-imagine-v9", "midjourney-imagine-v8.2"):
+            hd_present, hd_active = _inspect_mj_flag(clean_prompt, ("hd",))
+            if res.upper() == "1K" and (size_max_side >= 1800 or hd_active):
+                raise ModelPopError(f"{clean_model} has conflicting resolution (1K) and 2K/--hd parameters.")
+            if res.upper() == "2K" and hd_present and not hd_active:
+                raise ModelPopError(f"{clean_model} has conflicting resolution (2K) and disabled --hd flag.")
 
         if is_async_mj and total_refs > 0:
             raise ModelPopError(
@@ -1393,7 +1428,12 @@ class ModelPopClient:
         if is_mj:
             if ar and not MJ_AR_FLAG_RE.search(effective_prompt):
                 effective_prompt += f" --ar {ar}"
-            if is_sync_mj and low != "midjourney-imagine-v7" and res.upper() == "2K" and not MJ_HD_FLAG_RE.search(effective_prompt):
+            if (
+                is_sync_mj
+                and low != "midjourney-imagine-v7"
+                and (res.upper() == "2K" or (1800 <= size_max_side < 3200))
+                and not _has_active_mj_flag(effective_prompt, ("hd",))
+            ):
                 effective_prompt += " --hd"
 
         body: dict[str, Any] = {"model": clean_model, "prompt": effective_prompt}

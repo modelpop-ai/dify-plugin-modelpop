@@ -141,8 +141,8 @@ parameters:
       en_US: Image count
       zh_Hans: 生成张数
     human_description:
-      en_US: Number of images (1-4; Seedream and Midjourney require 1).
-      zh_Hans: 生成张数（1-4；Seedream 与 Midjourney 需为 1）。
+      en_US: Number of images (1-4; Seedream and async Midjourney require 1; sync Midjourney V9/V8.2/V7 accept 1 or 4 and return 4 standalone PNGs/call).
+      zh_Hans: 生成张数（1-4；Seedream 与异步 Midjourney 需为 1；同步 Midjourney V9/V8.2/V7 支持 1 或 4，每次固定返回 4 张独立成图）。
 extra:
   python:
     source: tools/generate_image.py
